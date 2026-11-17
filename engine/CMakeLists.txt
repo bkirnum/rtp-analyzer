@@ -29,19 +29,6 @@ pkg_check_modules(AVUTIL REQUIRED IMPORTED_TARGET libavutil)
 pkg_check_modules(SWRESAMPLE REQUIRED IMPORTED_TARGET libswresample)
 find_package(Threads REQUIRED)
 
-# A default build of the unmodified sources stops in seven translation units
-# on GCC/libstdc++ (missing <cstdint>, <cstring>, and <arpa/inet.h>, plus a
-# GCC -Wchanges-meaning error on pcap_parser::codec_info). Details are in
-# docs/portability.md. The option below applies C++ compiler flags only, so
-# the static library can be produced without editing those sources:
-#   cmake -S engine -B build -DRTP_ANALYZER_GCC_WORKAROUNDS=ON
-option(RTP_ANALYZER_GCC_WORKAROUNDS
-  "Force <cstdint>, <cstring>, <arpa/inet.h> and -Wno-changes-meaning so GCC can compile the unmodified sources"
-  OFF)
-if(RTP_ANALYZER_GCC_WORKAROUNDS)
-  string(APPEND CMAKE_CXX_FLAGS " -include cstdint -include cstring -include arpa/inet.h -Wno-changes-meaning")
-endif()
-
 add_library(rtp_analyzer STATIC
   AMRWBObj.cpp
   audio_utils.cpp

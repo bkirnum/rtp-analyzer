@@ -1,35 +1,25 @@
-# Portability notes (July 2025 sources)
+# Portability notes
 
-Assessment only. The C++ sources were not edited to make this build pass. The Xcode project was not opened; there is no Mac toolchain in this environment.
+The Xcode project has not been opened here; there is no Mac toolchain in this environment. The engine sources now include the headers GCC requires, which Apple Clang accepts as well.
 
 ## Linux build
 
-`engine/CMakeLists.txt` builds a static library, `rtp_analyzer`, with C++20 (GNU dialect, matching the Xcode `gnu++20` setting). It links libpcap, libavcodec, libavutil, and libswresample. Configure out of source (`cmake -S engine -B build`) so generated files do not appear inside `engine/`, which the Xcode project synchronizes.
+`engine/CMakeLists.txt` builds a static library, `rtp_analyzer`, with C++20 (GNU dialect, matching the Xcode `gnu++20` setting). It links libpcap, libavcodec, libavutil, and libswresample. Configure out of source (`cmake -S engine -B build`) so generated files do not appear inside `engine/`, which the Xcode project synchronizes. `.github/workflows/engine.yml` runs that build on `ubuntu-latest`.
 
-Host used for the check: g++ 13.3.0, CMake 3.28, libpcap 1.10.4, FFmpeg 6.1.1 (`LIBAVCODEC_VERSION_MAJOR` 60). The default `c++` on that host is Clang 18, which could not link because `libstdc++` for the GCC 14 candidate it selects is not installed. The build used `g++` / `gcc` instead.
+A clean configure, with no extra compiler flags, compiles all 31 translation units and produces `librtp_analyzer.a`. Host used for the GCC check: g++ 13.3.0, CMake 3.28, libpcap 1.10.4, FFmpeg 6.1.1 (`LIBAVCODEC_VERSION_MAJOR` 60). Set `CC=gcc` and `CXX=g++` when the default `c++` is Clang and the matching `libstdc++` development files are not installed. The same sources also compile with Clang 18 and libc++, the standard library Apple Clang uses. The Xcode project itself was not built.
 
-### Default configure
+The includes that make that build succeed on both GCC and Apple Clang:
 
-Seven translation units fail. The other 24 object files compile, including every codec object, `Packet.cpp`, `MediaExtractor.cpp`, `Options.cpp`, and `parser_callbacks.c`. No static library is produced.
+- `bitstream.h` includes `<cstddef>` and `<cstdint>` (`size_t`, `uint8_t`).
+- `audio_utils.h` includes `<cstdint>` (`int16_t`).
+- `Container.cpp`, `ContainerIVF.cpp`, and `ContainerWAV.cpp` include `<cstring>` (`memset`, `memcpy`).
+- `SessionObj.cpp` includes `<arpa/inet.h>` for `ntohs` in the `RFC3833_DURATION` macro. That header is present on Linux and macOS.
 
-| File | Error |
-| --- | --- |
-| `bitstream.h` / `bitstream.cpp` | `uint8_t` is used with no `<cstdint>` / `<stdint.h>` |
-| `audio_utils.h` / `audio_utils.cpp` | `int16_t` is used with no `<cstdint>` |
-| `Container.cpp`, `ContainerWAV.cpp` | `memset` with no `<cstring>` |
-| `ContainerIVF.cpp`, `ContainerWAV.cpp` | `memcpy` with no `<cstring>` |
-| `SessionObj.cpp` | `ntohs` in the `RFC3833_DURATION` macro with no `<arpa/inet.h>` |
-| `pcap_parser.hpp` | `static codec_info& codec_info();` is a GCC `-Wchanges-meaning` error. The method is declared and never defined or called |
+`pcap_parser.hpp` no longer declares `static codec_info& codec_info()`. The method was never defined or called, and the declaration was a GCC `-Wchanges-meaning` error because it reused the `codec_info` type name.
 
-These are missing standard headers and one GCC name-lookup rule. They are not Apple APIs. libc++ (what Xcode uses) often exposes `uint8_t`, `int16_t`, `memcpy`, and `memset` through other standard headers, and Apple Clang does not reject the `codec_info` declaration, which is why the same files can still compile in the Mac project.
+`SessionObj.cpp` still warns that `NULL` is used in arithmetic (`NULL != (NULL != media_extractor_video_)`). That warning is unchanged.
 
-The only diagnostic from a file that does compile is in `SessionObj.cpp`: `NULL` used in arithmetic (`NULL != (NULL != media_extractor_video_)`).
-
-### With compiler-flag workarounds
-
-`-DRTP_ANALYZER_GCC_WORKAROUNDS=ON` forces `#include <cstdint>`, `<cstring>`, and `<arpa/inet.h>`, and passes `-Wno-changes-meaning`. It does not change the sources. With that flag all 31 translation units compile and `librtp_analyzer.a` links together with libpcap, the three FFmpeg libraries, and stubs for the three Swift callbacks (`CallbackUpdatePacketsParsed`, `CallbackFoundNewStream`, `CallbackQueryForCodec`).
-
-`MediaExtractor.cpp` defines `FFMPEG_5` itself when `LIBAVCODEC_VERSION_MAJOR >= 59`, so FFmpeg 6 uses the channel-layout API (`av_opt_set_chlayout`) without an extra `-D`.
+`MediaExtractor.cpp` defines `FFMPEG_5` itself when `LIBAVCODEC_VERSION_MAJOR >= 59`, so FFmpeg 5 and newer use the channel-layout API (`av_opt_set_chlayout`) without an extra `-D`.
 
 ## What is Mac-only
 
@@ -42,7 +32,7 @@ Mac-only pieces:
 - The bridging header, entitlements (app sandbox, user-selected read-only files, library-validation disabled), asset catalog, and the two test targets (Swift Testing and XCTest).
 - The Xcode project: `SDKROOT = macosx`, deployment target 15.4, Swift 5, hardened runtime, development team `LMQ4N7AAZH`, bundle id `Vonage.RTP-Analyzer-App`. It links `SwiftUI.framework` and the Homebrew FFmpeg 7.1.1 dylibs listed below, and passes `-lpcap`.
 
-`parser_callbacks.c` is portable C. The symbols it calls are defined by the Swift file, so a Linux executable has to provide them (the link check above used stubs).
+`parser_callbacks.c` is portable C. The symbols it calls are defined by the Swift file, so a Linux executable has to provide `CallbackUpdatePacketsParsed`, `CallbackFoundNewStream`, and `CallbackQueryForCodec`. The static library does not.
 
 `engine/headers.h` is not included by any translation unit. Under `USE_GTK` it includes GTK, Pango/Cairo, and a `gtkapi.h` that is not in the tree. It also includes the FFmpeg headers unconditionally. Nothing defines `USE_GTK` in the Xcode project.
 

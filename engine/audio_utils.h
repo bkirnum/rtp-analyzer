@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <vector>
 
 bool mono_to_stereo_interleaved_16s(int16_t* p_inp, int16_t* p_out, size_t num);
