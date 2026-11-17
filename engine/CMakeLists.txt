@@ -75,3 +75,29 @@ target_link_libraries(rtp_analyzer PUBLIC
 
 # MediaExtractor.cpp selects the FFmpeg 5+ channel-layout API itself when
 # LIBAVCODEC_VERSION_MAJOR >= 59. No extra compile definition is required.
+
+# Detection does not link FFmpeg. It reuses Packet.cpp / Options.cpp and
+# supplies its own copies of the globals those files expect from SessionObj.
+add_library(rtp_detect_core STATIC
+  detect.cpp
+  Packet.cpp
+  Options.cpp
+)
+target_include_directories(rtp_detect_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(rtp_detect_core PUBLIC PkgConfig::PCAP Threads::Threads)
+
+add_executable(rtp_detect "${CMAKE_CURRENT_SOURCE_DIR}/../tools/rtp_detect.cpp")
+target_link_libraries(rtp_detect PRIVATE rtp_detect_core)
+
+enable_testing()
+add_test(
+  NAME linphone_small
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_linphone_small.py"
+          "$<TARGET_FILE:rtp_detect>"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/linphone_small.pcap"
+)
+add_test(
+  NAME synthetic_rtp
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_synthetic_rtp.py"
+          "$<TARGET_FILE:rtp_detect>"
+)

@@ -73,11 +73,26 @@ Checked without opening Xcode:
 
 `xcuserdata`, `.DS_Store`, `__MACOSX`, and the `.idea` CLion project were not imported.
 
+## Detection pass
+
+`detect_rtp_streams` in `engine/detect.hpp` scans a capture and returns candidate rows. It does not construct `media_stream`, open output files, or call the codec UI callback. The `rtp_detect` executable links `Packet.cpp`, `Options.cpp`, and libpcap only. It does not link FFmpeg. The Xcode app target excludes `detect.cpp` because that file defines its own copies of the globals `Packet.cpp` expects from `SessionObj.cpp`.
+
+Each row has a stable `key` a later process pass can accept:
+
+- RTP: `udp|<src_ip>:<src_port>|<dst_ip>:<dst_port>|<ssrc>`
+- STUN, DTLS, or other non-RTP the packet parser still labeled as RTP: the same form with `stun`, `dtls`, or `other` in place of the SSRC
+
+RTP rows are one per 4-tuple plus SSRC. Codec text comes from SIP/SDP (`codec_source` `sdp`) when the destination port matches an `m=` port, otherwise from the same static payload-type map the process path uses (`static_pt`), otherwise `unknown`. `selected_by_default` is false when `suspicious` is set. Flags include `few_packets`, `seq_non_monotonic`, `seq_erratic`, `ts_non_monotonic`, `rtcp_reserved_pt`, `stun`, `dtls`, `rtp_version`, and `not_rtp`.
+
+The existing `pcap_parser::parse` process path is unchanged.
+
+`tests/data/linphone_small.pcap` is the first 776 packets of a 2012 Linphone lab capture. Detection finds two PCMU streams on payload type 0 and two H.264 streams on payload type 102, all labeled from SIP SDP. `tests/check_linphone_small.py` checks those four keys and packet counts. Keep committed captures to one or two small files.
+
 ## Detecting streams vs processing them
 
-`pcap_parser::parse` is one pass. There is no separate detect API.
+`pcap_parser::parse` is still one pass and is unchanged. `detect_rtp_streams` is the separate detect API.
 
-For each packet it parses the link, IP, and UDP/TCP layers (`packet`), reassembles IP fragments and SIP-port TCP segments, then:
+For each packet the process path parses the link, IP, and UDP/TCP layers (`packet`), reassembles IP fragments and SIP-port TCP segments, then:
 
 1. SIP with SDP creates or updates a `session` and records payload-type to codec mappings.
 2. RTP (version 2, and not on a filtered address or port) looks up a session. The codec comes from the SDP map, the static payload-type map, or a blocking `invokeSwiftCallbackQueryForCodec` on the parse thread. `session::insert` then runs `media_stream::Process` immediately: jitter/CSV rows and, unless generation is disabled, decode and WAV/IVF output.
@@ -87,8 +102,8 @@ A new stream is reported with `invokeSwiftCallbackFoundNewStream` only after tha
 
 Splitting this is a structural change to `pcap_parser::parse` and to session construction, not a rewrite of the codec objects.
 
-- A detect pass can reuse `packet` parsing and the match rules in `session::belongs_to` and `media_stream::belongs_to`. Stream identity for RTP is source IP, source port, destination IP, destination port, and SSRC, with the existing quirk that a stream still matches when only one of SSRC or payload type changes. There is no suspicious or false-positive flag today. The only RTP gate is version 2 plus the port rules in `Packet.cpp` (both ports above 1023, not 1985, unless `ignore_port_rules_`).
-- A process pass is the current `insert` / `Process` / `get_media` path, limited to the keys the user kept, with a codec map filled in before the pass so the parser does not block on `invokeSwiftCallbackQueryForCodec`.
-- The awkward part is that `media_stream`'s constructor and `Process` open the output directory, the CSV, and the decoder as soon as the first packet is accepted. A detect-only pass must not construct `media_stream`. `disable_media_generation` and `disable_csv_generation` skip the file writes but still build session and extractor state.
+- Detection reuses `packet` parsing and the same port rules (both ports above 1023, not 1985, unless `ignore_port_rules_`). It groups RTP by source IP, source port, destination IP, destination port, and SSRC. The process path's `belongs_to` still has the quirk that a stream matches when only one of SSRC or payload type changes.
+- A process pass is still the current `insert` / `Process` / `get_media` path. It does not yet accept the detection keys.
+- `media_stream`'s constructor and `Process` open the output directory, the CSV, and the decoder as soon as the first packet is accepted. Detection does not construct `media_stream`. `disable_media_generation` and `disable_csv_generation` skip the file writes on the process path but still build session and extractor state.
 - Codec choice, filter maps, and `global_options_` are process-wide globals, so two passes currently share and then clear that state (`session_manager::reset`).
 - For a later WebAssembly UI, the detect pass does not need FFmpeg. The process pass does, for every codec that is not the built-in G.711 tables. libpcap's offline reader, `std::filesystem` output, and the Swift callback boundary all have to become explicit inputs and result objects; the parse loop itself is ordinary C++.
