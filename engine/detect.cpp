@@ -9,9 +9,14 @@
 #include <sstream>
 #include <utility>
 
+#ifndef RTP_ANALYZER_NO_LIBPCAP
 #include <pcap.h>
+#else
+#include <pcap.h>
+#endif
 
 #include "Options.h"
+#include "pcap_file.hpp"
 #include "Packet.h"
 
 // Packet.cpp expects the same globals the process path defines in SessionObj.cpp.
@@ -347,101 +352,82 @@ const uint8_t* udp_payload(const std::shared_ptr<packet>& parsed, size_t& size) 
   return parsed->data() + start;
 }
 
-}  // namespace
-
-DetectResult detect_rtp_streams(const std::string& filename) {
+struct DetectSession {
   DetectResult result;
-  global_options_.ignore_sip_sdp_ = false;
-  global_options_.ignore_port_rules_ = false;
-  global_map_port_payload_type_codec_.clear();
-  global_map_port_payload_type_options_.clear();
-
-  char pcap_error[PCAP_ERRBUF_SIZE];
-  pcap_t* pcap = pcap_open_offline(filename.c_str(), pcap_error);
-  if (!pcap) {
-    result.error = pcap_error;
-    return result;
-  }
-  const int link_layer_type = pcap_datalink(pcap);
-  switch (link_layer_type) {
-    case DLT_LINUX_SLL:
-    case DLT_EN10MB:
-    case DLT_RAW:
-    case DLT_NULL:
-      break;
-    default:
-      result.error = "unsupported link-layer type " + std::to_string(link_layer_type);
-      pcap_close(pcap);
-      return result;
-  }
-
   std::map<std::string, std::map<std::string, std::string>> sdp_codecs;
   std::map<std::string, std::map<std::string, std::map<std::string, std::string>>> sdp_options;
   std::map<RtpKey, RtpAccum> rtp_streams;
   std::map<FlowKey, NonRtpAccum> non_rtp;
   std::map<FlowKey, uint64_t> rtcp_by_flow;
+};
 
-  pcap_pkthdr* header = nullptr;
-  const u_char* bytes = nullptr;
-  while (pcap_next_ex(pcap, &header, &bytes) > 0) {
-    if (!header || !bytes) continue;
-    result.packets_read++;
-    const double capture_time = static_cast<double>(header->ts.tv_sec) + static_cast<double>(header->ts.tv_usec) / 1000000.0;
-    const unsigned packet_length = header->caplen <= header->len ? header->caplen : header->len;
-    auto parsed = std::make_shared<packet>(const_cast<uint8_t*>(bytes), packet_length, static_cast<size_t>(result.packets_read), link_layer_type);
+bool supported_link(int link_layer_type) {
+  return link_layer_type == DLT_LINUX_SLL || link_layer_type == DLT_EN10MB ||
+         link_layer_type == DLT_RAW || link_layer_type == DLT_NULL;
+}
+
+void feed_packet(DetectSession& session, double capture_time, int link_layer_type, uint8_t* bytes, unsigned packet_length) {
+  DetectResult& result = session.result;
+  if (!result.error.empty()) return;
+  if (!supported_link(link_layer_type)) {
+    result.error = "unsupported link-layer type " + std::to_string(link_layer_type);
+    return;
+  }
+  result.packets_read++;
+  auto parsed = std::make_shared<packet>(bytes, packet_length, static_cast<size_t>(result.packets_read), link_layer_type);
     auto ip = parsed->internet_protocol();
     auto udp = parsed->user_datagram_protocol();
-    if (!ip || !udp) continue;
+    if (!ip || !udp) return;
 
     if (auto sip = parsed->session_initiation_protocol()) {
       result.sip_packets++;
-      if (sip->has_sdp()) sip->codec_info(sdp_codecs, sdp_options);
+      if (sip->has_sdp()) sip->codec_info(session.sdp_codecs, session.sdp_options);
     }
     if (parsed->realtime_transport_control_protocol()) {
       result.rtcp_packets++;
       FlowKey flow{ip->ip_address_src(), std::stoi(udp->port_src()), ip->ip_address_dst(), std::stoi(udp->port_dst())};
-      rtcp_by_flow[flow]++;
-      continue;
+      session.rtcp_by_flow[flow]++;
+      return;
     }
     auto rtp = parsed->realtime_transport_protocol();
-    if (!rtp) continue;
+    if (!rtp) return;
 
     size_t payload_size = 0;
     const uint8_t* payload = udp_payload(parsed, payload_size);
     FlowKey flow{ip->ip_address_src(), std::stoi(udp->port_src()), ip->ip_address_dst(), std::stoi(udp->port_dst())};
     if (payload && is_stun(payload, payload_size)) {
       result.stun_packets++;
-      auto& acc = non_rtp[flow];
+      auto& acc = session.non_rtp[flow];
       acc.flow = flow;
       if (acc.packets == 0) acc.first_ts = capture_time;
       acc.last_ts = capture_time;
       acc.packets++;
       acc.stun++;
-      continue;
+      return;
     }
     if (payload && is_dtls(payload, payload_size)) {
       result.dtls_packets++;
-      auto& acc = non_rtp[flow];
+      auto& acc = session.non_rtp[flow];
       acc.flow = flow;
       if (acc.packets == 0) acc.first_ts = capture_time;
       acc.last_ts = capture_time;
       acc.packets++;
       acc.dtls++;
-      continue;
+      return;
     }
     if (rtp->version() != 2) {
-      auto& acc = non_rtp[flow];
+      auto& acc = session.non_rtp[flow];
       acc.flow = flow;
       if (acc.packets == 0) acc.first_ts = capture_time;
       acc.last_ts = capture_time;
       acc.packets++;
       acc.other++;
-      continue;
+      return;
     }
 
     result.rtp_packets++;
     RtpKey key{flow, rtp->ssrc()};
-    auto& acc = rtp_streams[key];
+    auto& acc = session.rtp_streams[key];
     acc.flow = flow;
     acc.ssrc = rtp->ssrc();
     if (acc.packets == 0) acc.first_ts = capture_time;
@@ -457,22 +443,23 @@ DetectResult detect_rtp_streams(const std::string& filename) {
     int clock = 0;
     const std::string pt = rtp->payload_type();
     const std::string dst_port = udp->port_dst();
-    if (sdp_codecs.count(dst_port) && sdp_codecs[dst_port].count(pt)) clock = clock_rate_of(sdp_codecs[dst_port][pt]);
+    if (session.sdp_codecs.count(dst_port) && session.sdp_codecs[dst_port].count(pt)) clock = clock_rate_of(session.sdp_codecs[dst_port][pt]);
     else if (kStaticPayloadCodec.count(pt)) clock = clock_rate_of(kStaticPayloadCodec.at(pt));
     note_jitter(acc, capture_time, rtp->timestamp(), clock);
-  }
-  pcap_close(pcap);
+}
 
-  for (auto& item : rtp_streams) {
+DetectResult finish_detect(DetectSession& session) {
+  DetectResult& result = session.result;
+  for (auto& item : session.rtp_streams) {
     uint64_t rtcp_packets = 0;
-    if (rtcp_by_flow.count(item.second.flow)) rtcp_packets += rtcp_by_flow[item.second.flow];
+    if (session.rtcp_by_flow.count(item.second.flow)) rtcp_packets += session.rtcp_by_flow[item.second.flow];
     FlowKey reverse = item.second.flow;
     std::swap(reverse.src_ip, reverse.dst_ip);
     std::swap(reverse.src_port, reverse.dst_port);
-    if (rtcp_by_flow.count(reverse)) rtcp_packets += rtcp_by_flow[reverse];
-    result.candidates.push_back(finish_rtp(item.second, sdp_codecs, rtcp_packets));
+    if (session.rtcp_by_flow.count(reverse)) rtcp_packets += session.rtcp_by_flow[reverse];
+    result.candidates.push_back(finish_rtp(item.second, session.sdp_codecs, rtcp_packets));
   }
-  for (const auto& item : non_rtp) {
+  for (const auto& item : session.non_rtp) {
     result.candidates.push_back(finish_non_rtp(item.second));
   }
   std::sort(result.candidates.begin(), result.candidates.end(), [](const RtpCandidate& a, const RtpCandidate& b) {
@@ -480,6 +467,57 @@ DetectResult detect_rtp_streams(const std::string& filename) {
     return a.key < b.key;
   });
   return result;
+}
+
+void prepare_detect_globals() {
+  global_options_.ignore_sip_sdp_ = false;
+  global_options_.ignore_port_rules_ = false;
+  global_map_port_payload_type_codec_.clear();
+  global_map_port_payload_type_options_.clear();
+}
+
+}  // namespace
+
+#ifndef RTP_ANALYZER_NO_LIBPCAP
+DetectResult detect_rtp_streams(const std::string& filename) {
+  prepare_detect_globals();
+  DetectSession session;
+  char pcap_error[PCAP_ERRBUF_SIZE];
+  pcap_t* pcap = pcap_open_offline(filename.c_str(), pcap_error);
+  if (!pcap) {
+    session.result.error = pcap_error;
+    return session.result;
+  }
+  const int link_layer_type = pcap_datalink(pcap);
+  if (!supported_link(link_layer_type)) {
+    session.result.error = "unsupported link-layer type " + std::to_string(link_layer_type);
+    pcap_close(pcap);
+    return session.result;
+  }
+  pcap_pkthdr* header = nullptr;
+  const u_char* bytes = nullptr;
+  while (pcap_next_ex(pcap, &header, &bytes) > 0) {
+    if (!header || !bytes) continue;
+    const double capture_time = static_cast<double>(header->ts.tv_sec) + static_cast<double>(header->ts.tv_usec) / 1000000.0;
+    const unsigned packet_length = header->caplen <= header->len ? header->caplen : header->len;
+    feed_packet(session, capture_time, link_layer_type, const_cast<uint8_t*>(bytes), packet_length);
+    if (!session.result.error.empty()) break;
+  }
+  pcap_close(pcap);
+  if (!session.result.error.empty()) return session.result;
+  return finish_detect(session);
+}
+#endif
+
+DetectResult detect_rtp_streams_buffer(const uint8_t* bytes, size_t size) {
+  prepare_detect_globals();
+  DetectSession session;
+  const bool ok = read_capture_buffer(bytes, size, [&](const CapturePacketView& packet) {
+    feed_packet(session, packet.timestamp_seconds, packet.link_type,
+                const_cast<uint8_t*>(packet.data), static_cast<unsigned>(packet.size));
+  }, session.result.error);
+  if (!ok || !session.result.error.empty()) return session.result;
+  return finish_detect(session);
 }
 
 std::string candidates_to_json(const DetectResult& result) {

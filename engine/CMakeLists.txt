@@ -83,6 +83,7 @@ add_library(rtp_detect_core STATIC
   detect.cpp
   Packet.cpp
   Options.cpp
+  pcap_file.cpp
 )
 target_include_directories(rtp_detect_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(rtp_detect_core PUBLIC PkgConfig::PCAP Threads::Threads)

@@ -9,6 +9,18 @@ The tree is the July 2025 macOS app ("RTP Analyzer App") and its C++ engine. The
 - `engine/` — C++ core: pcap parsing, RTP/SIP packet decode, sessions, jitter buffer, WAV/IVF containers, and the codec objects. `engine/CMakeLists.txt` builds the full library (needs FFmpeg) and `rtp_detect`, a detection tool that does not.
 - `tools/rtp_detect.cpp` — CLI for the detection pass: `rtp_detect <file.pcap> [--json]`.
 - `tools/rtp_process.cpp` — CLI harness for processing a selection: `rtp_process --select selection.json capture.pcap -o outdir`.
+- `web/` — browser page that runs the detect pass in WebAssembly. The pcap stays on the machine. Decoding in the browser is not in this page yet.
+
+## Browser detect page
+
+The page is static. GitHub Pages is not set up: a private repository needs a paid plan for that. To try it locally, build the WebAssembly module once (Emscripten’s `emcc` must be on your PATH), then serve the repo root:
+
+```sh
+sh web/build.sh
+python3 -m http.server 8000
+```
+
+Open http://localhost:8000/web/ . Use **Open .pcap**, or **Load Linphone sample** when the server’s root is this repository. Tick the streams to keep, pick a codec when SDP did not supply one, and **Export selection JSON**. That file is the `rtp_process --select` input. Unticked rows are left out.
 - `apps/macos/` — SwiftUI front end, Objective-C++ wrapper, unit/UI test targets, and the Xcode project. The app target synchronizes `engine/` so those sources stay in the Mac build. `detect.cpp` is excluded from that target so it is not linked with the app.
 - `docs/portability.md` — Linux build result, Mac-only pieces, third-party libraries, leftover Dialogic/IPP comments, and how detection and processing fit together.
 - `tests/data/linphone_small.pcap` — first 776 packets of a 2012 Linphone lab capture, used by `tests/check_linphone_small.py`. Keep committed captures to one or two small files.

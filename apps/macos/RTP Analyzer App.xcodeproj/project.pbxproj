@@ -77,6 +77,8 @@
 				CMakeLists.txt,
 				detect.cpp,
 				detect.hpp,
+				pcap_file.cpp,
+				pcap_file.hpp,
 				process.cpp,
 				process.hpp,
 			);

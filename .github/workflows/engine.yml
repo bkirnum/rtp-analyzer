@@ -30,3 +30,26 @@ jobs:
           python3 tests/check_linphone_small.py build/rtp_detect tests/data/linphone_small.pcap
           python3 tests/check_synthetic_rtp.py build/rtp_detect
           python3 tests/check_process.py build/rtp_process tests/data/linphone_small.pcap
+
+  wasm:
+    name: WebAssembly
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          cd "$HOME/emsdk"
+          ./emsdk install latest
+          ./emsdk activate latest
+      - name: Build the detect module
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          sh web/build.sh web
+      - name: Install the native detect tool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config g++ libpcap-dev
+          cmake -S engine -B build && cmake --build build --parallel --target rtp_detect
+      - name: WASM detect matches native
+        run: python3 tests/check_wasm_detect.py build/rtp_detect web/rtp_detect.js tests/data/linphone_small.pcap
