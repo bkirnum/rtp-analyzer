@@ -90,6 +90,8 @@ The existing `pcap_parser::parse` process path is unchanged.
 
 `tests/data/linphone_small.pcap` is the first 776 packets of a 2012 Linphone lab capture. Detection finds two PCMU streams on payload type 0 and two H.264 streams on payload type 102, all labeled from SIP SDP. `tests/check_linphone_small.py` checks those four keys and packet counts. Keep committed captures to one or two small files.
 
+The browser page in `web/` compiles this detect library with Emscripten and reads the capture with `pcap_file.cpp` (classic pcap and a basic pcapng reader) instead of libpcap. `rtp_detect --memory` uses that same reader. The native default path still calls libpcap.
+
 ## Detecting streams vs processing them
 
 `pcap_parser::parse` is still one pass and is unchanged. `detect_rtp_streams` is the separate detect API.

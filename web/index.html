@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RTP Analyzer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>RTP Analyzer</h1>
+    <p>Open a capture in the browser. Detection runs locally. The file is not uploaded.</p>
+  </header>
+
+  <section class="controls">
+    <label class="file">
+      Open .pcap
+      <input id="file" type="file" accept=".pcap,.pcapng,.cap">
+    </label>
+    <button id="sample" type="button">Load Linphone sample</button>
+    <button id="export" type="button" disabled>Export selection JSON</button>
+    <span id="status">Loading the detect engine…</span>
+  </section>
+
+  <p id="summary"></p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Keep</th>
+          <th>Key</th>
+          <th>Source</th>
+          <th>Destination</th>
+          <th>SSRC</th>
+          <th>Payload type</th>
+          <th>Codec from SDP</th>
+          <th>Assign codec</th>
+          <th>Packets</th>
+          <th>Flags</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+
+  <script src="rtp_detect.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

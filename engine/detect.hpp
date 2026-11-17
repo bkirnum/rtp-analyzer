@@ -78,5 +78,8 @@ struct DetectResult {
 };
 
 DetectResult detect_rtp_streams(const std::string& filename);
+// Same detection as detect_rtp_streams, reading a classic pcap or pcapng
+// image from memory. Used by the WebAssembly build, which has no libpcap.
+DetectResult detect_rtp_streams_buffer(const uint8_t* bytes, size_t size);
 std::string candidates_to_json(const DetectResult& result);
 std::string candidates_to_table(const DetectResult& result);
