@@ -130,7 +130,7 @@ media_extractor::~media_extractor() {
    av_frame_free(&av_frame_);
    av_packet_free(&av_packet_);
    swr_free(&swr_context_);
-   avcodec_close(av_codec_context_);
+   // avcodec_free_context() closes the codec. avcodec_close() is gone in FFmpeg 8.
    avcodec_free_context(&av_codec_context_);
    if ((nullptr != sws_data_out_) && (nullptr != &sws_data_out_[0])) av_freep(&sws_data_out_[0]);
 }

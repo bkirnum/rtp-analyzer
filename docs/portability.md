@@ -19,7 +19,7 @@ The includes that make that build succeed on both GCC and Apple Clang:
 
 `SessionObj.cpp` still warns that `NULL` is used in arithmetic (`NULL != (NULL != media_extractor_video_)`). That warning is unchanged.
 
-`MediaExtractor.cpp` defines `FFMPEG_5` itself when `LIBAVCODEC_VERSION_MAJOR >= 59`, so FFmpeg 5 and newer use the channel-layout API (`av_opt_set_chlayout`) without an extra `-D`.
+`MediaExtractor.cpp` defines `FFMPEG_5` itself when `LIBAVCODEC_VERSION_MAJOR >= 59`, so FFmpeg 5 and newer use the channel-layout API (`av_opt_set_chlayout`) without an extra `-D`. The destructor frees the codec with `avcodec_free_context()` only. `avcodec_close()` is not declared in FFmpeg 8 (libavcodec 62), which is what `ubuntu-latest` provides. `avcodec_free_context()` already closes the codec on older FFmpeg as well.
 
 ## What is Mac-only
 
