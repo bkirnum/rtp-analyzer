@@ -111,7 +111,6 @@ public:
 private:
   std::condition_variable condition_variable_codec_info_callback_;
   std::mutex mutex_codec_info_callback_;
-  static codec_info& codec_info();
   
   session_manager session_manager_;
   

@@ -2,7 +2,7 @@
 
 Post-processes Wireshark and other pcap captures. It finds RTP streams, splits them, and writes a CSV per stream from capture timestamps and RTP header fields (used mainly for jitter) plus a media file when the payload is not encrypted.
 
-The tree is the July 2025 macOS app ("RTP Analyzer App") and its C++ engine. Sources are unchanged apart from the Xcode path fixes needed after the move.
+The tree is the July 2025 macOS app ("RTP Analyzer App") and its C++ engine. The engine sources match that drop, plus the standard headers required to compile with GCC and Apple Clang.
 
 ## Layout
 
