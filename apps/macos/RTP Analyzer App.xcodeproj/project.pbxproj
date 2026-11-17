@@ -1,0 +1,683 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1348609C2E3BE39800257987 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1348609B2E3BE39800257987 /* SwiftUI.framework */; };
+		134860A22E3BE8D900257987 /* libavfilter.10.4.100.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = 1348609D2E3BE8D900257987 /* libavfilter.10.4.100.dylib */; };
+		134860A42E3BE8D900257987 /* libavcodec.61.19.101.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = 1348609E2E3BE8D900257987 /* libavcodec.61.19.101.dylib */; };
+		134860A62E3BE8D900257987 /* libavutil.59.39.100.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = 1348609F2E3BE8D900257987 /* libavutil.59.39.100.dylib */; };
+		134860A82E3BE8D900257987 /* libavformat.61.7.100.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = 134860A02E3BE8D900257987 /* libavformat.61.7.100.dylib */; };
+		134860AA2E3BE8D900257987 /* libavdevice.61.3.100.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = 134860A12E3BE8D900257987 /* libavdevice.61.3.100.dylib */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		134860262E3A89D100257987 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1348600F2E3A89D000257987 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 134860162E3A89D000257987;
+			remoteInfo = "RTP Analyzer App";
+		};
+		134860302E3A89D100257987 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1348600F2E3A89D000257987 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 134860162E3A89D000257987;
+			remoteInfo = "RTP Analyzer App";
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		134860172E3A89D000257987 /* RTP Analyzer App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "RTP Analyzer App.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		134860252E3A89D100257987 /* RTP Analyzer AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "RTP Analyzer AppTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		1348602F2E3A89D100257987 /* RTP Analyzer AppUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "RTP Analyzer AppUITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		1348609B2E3BE39800257987 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
+		1348609D2E3BE8D900257987 /* libavfilter.10.4.100.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libavfilter.10.4.100.dylib; path = /opt/homebrew/Cellar/ffmpeg/7.1.1_3/lib/libavfilter.10.4.100.dylib; sourceTree = "<absolute>"; };
+		1348609E2E3BE8D900257987 /* libavcodec.61.19.101.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libavcodec.61.19.101.dylib; path = /opt/homebrew/Cellar/ffmpeg/7.1.1_3/lib/libavcodec.61.19.101.dylib; sourceTree = "<absolute>"; };
+		1348609F2E3BE8D900257987 /* libavutil.59.39.100.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libavutil.59.39.100.dylib; path = /opt/homebrew/Cellar/ffmpeg/7.1.1_3/lib/libavutil.59.39.100.dylib; sourceTree = "<absolute>"; };
+		134860A02E3BE8D900257987 /* libavformat.61.7.100.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libavformat.61.7.100.dylib; path = /opt/homebrew/Cellar/ffmpeg/7.1.1_3/lib/libavformat.61.7.100.dylib; sourceTree = "<absolute>"; };
+		134860A12E3BE8D900257987 /* libavdevice.61.3.100.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libavdevice.61.3.100.dylib; path = /opt/homebrew/Cellar/ffmpeg/7.1.1_3/lib/libavdevice.61.3.100.dylib; sourceTree = "<absolute>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		134860192E3A89D000257987 /* RTP Analyzer App */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "RTP Analyzer App";
+			sourceTree = "<group>";
+		};
+		E10000012F00000100257987 /* engine */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				E10000022F00000100257987 /* Exceptions for "engine" folder in "RTP Analyzer App" target */,
+			);
+			path = "../../engine";
+			sourceTree = SOURCE_ROOT;
+		};
+		134860282E3A89D100257987 /* RTP Analyzer AppTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "RTP Analyzer AppTests";
+			sourceTree = "<group>";
+		};
+		134860322E3A89D100257987 /* RTP Analyzer AppUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "RTP Analyzer AppUITests";
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		E10000022F00000100257987 /* Exceptions for "engine" folder in "RTP Analyzer App" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				CMakeLists.txt,
+			);
+			target = 134860162E3A89D000257987 /* RTP Analyzer App */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		134860142E3A89D000257987 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				134860A82E3BE8D900257987 /* libavformat.61.7.100.dylib in Frameworks */,
+				134860AA2E3BE8D900257987 /* libavdevice.61.3.100.dylib in Frameworks */,
+				134860A62E3BE8D900257987 /* libavutil.59.39.100.dylib in Frameworks */,
+				134860A22E3BE8D900257987 /* libavfilter.10.4.100.dylib in Frameworks */,
+				1348609C2E3BE39800257987 /* SwiftUI.framework in Frameworks */,
+				134860A42E3BE8D900257987 /* libavcodec.61.19.101.dylib in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		134860222E3A89D100257987 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1348602C2E3A89D100257987 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1348600E2E3A89D000257987 = {
+			isa = PBXGroup;
+			children = (
+				134860192E3A89D000257987 /* RTP Analyzer App */,
+				E10000012F00000100257987 /* engine */,
+				134860282E3A89D100257987 /* RTP Analyzer AppTests */,
+				134860322E3A89D100257987 /* RTP Analyzer AppUITests */,
+				1348609A2E3BE39800257987 /* Frameworks */,
+				134860182E3A89D000257987 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		134860182E3A89D000257987 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				134860172E3A89D000257987 /* RTP Analyzer App.app */,
+				134860252E3A89D100257987 /* RTP Analyzer AppTests.xctest */,
+				1348602F2E3A89D100257987 /* RTP Analyzer AppUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		1348609A2E3BE39800257987 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				1348609E2E3BE8D900257987 /* libavcodec.61.19.101.dylib */,
+				134860A12E3BE8D900257987 /* libavdevice.61.3.100.dylib */,
+				1348609D2E3BE8D900257987 /* libavfilter.10.4.100.dylib */,
+				134860A02E3BE8D900257987 /* libavformat.61.7.100.dylib */,
+				1348609F2E3BE8D900257987 /* libavutil.59.39.100.dylib */,
+				1348609B2E3BE39800257987 /* SwiftUI.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		134860162E3A89D000257987 /* RTP Analyzer App */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 134860392E3A89D100257987 /* Build configuration list for PBXNativeTarget "RTP Analyzer App" */;
+			buildPhases = (
+				134860132E3A89D000257987 /* Sources */,
+				134860142E3A89D000257987 /* Frameworks */,
+				134860152E3A89D000257987 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				134860192E3A89D000257987 /* RTP Analyzer App */,
+				E10000012F00000100257987 /* engine */,
+			);
+			name = "RTP Analyzer App";
+			packageProductDependencies = (
+			);
+			productName = "RTP Analyzer App";
+			productReference = 134860172E3A89D000257987 /* RTP Analyzer App.app */;
+			productType = "com.apple.product-type.application";
+		};
+		134860242E3A89D100257987 /* RTP Analyzer AppTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1348603C2E3A89D100257987 /* Build configuration list for PBXNativeTarget "RTP Analyzer AppTests" */;
+			buildPhases = (
+				134860212E3A89D100257987 /* Sources */,
+				134860222E3A89D100257987 /* Frameworks */,
+				134860232E3A89D100257987 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				134860272E3A89D100257987 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				134860282E3A89D100257987 /* RTP Analyzer AppTests */,
+			);
+			name = "RTP Analyzer AppTests";
+			packageProductDependencies = (
+			);
+			productName = "RTP Analyzer AppTests";
+			productReference = 134860252E3A89D100257987 /* RTP Analyzer AppTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		1348602E2E3A89D100257987 /* RTP Analyzer AppUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1348603F2E3A89D100257987 /* Build configuration list for PBXNativeTarget "RTP Analyzer AppUITests" */;
+			buildPhases = (
+				1348602B2E3A89D100257987 /* Sources */,
+				1348602C2E3A89D100257987 /* Frameworks */,
+				1348602D2E3A89D100257987 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				134860312E3A89D100257987 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				134860322E3A89D100257987 /* RTP Analyzer AppUITests */,
+			);
+			name = "RTP Analyzer AppUITests";
+			packageProductDependencies = (
+			);
+			productName = "RTP Analyzer AppUITests";
+			productReference = 1348602F2E3A89D100257987 /* RTP Analyzer AppUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		1348600F2E3A89D000257987 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1630;
+				LastUpgradeCheck = 1630;
+				TargetAttributes = {
+					134860162E3A89D000257987 = {
+						CreatedOnToolsVersion = 16.3;
+					};
+					134860242E3A89D100257987 = {
+						CreatedOnToolsVersion = 16.3;
+						TestTargetID = 134860162E3A89D000257987;
+					};
+					1348602E2E3A89D100257987 = {
+						CreatedOnToolsVersion = 16.3;
+						TestTargetID = 134860162E3A89D000257987;
+					};
+				};
+			};
+			buildConfigurationList = 134860122E3A89D000257987 /* Build configuration list for PBXProject "RTP Analyzer App" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 1348600E2E3A89D000257987;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 134860182E3A89D000257987 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				134860162E3A89D000257987 /* RTP Analyzer App */,
+				134860242E3A89D100257987 /* RTP Analyzer AppTests */,
+				1348602E2E3A89D100257987 /* RTP Analyzer AppUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		134860152E3A89D000257987 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		134860232E3A89D100257987 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1348602D2E3A89D100257987 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		134860132E3A89D000257987 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		134860212E3A89D100257987 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1348602B2E3A89D100257987 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		134860272E3A89D100257987 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 134860162E3A89D000257987 /* RTP Analyzer App */;
+			targetProxy = 134860262E3A89D100257987 /* PBXContainerItemProxy */;
+		};
+		134860312E3A89D100257987 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 134860162E3A89D000257987 /* RTP Analyzer App */;
+			targetProxy = 134860302E3A89D100257987 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		134860372E3A89D100257987 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = LMQ4N7AAZH;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)/../../engine",
+					/opt/homebrew/include,
+					/opt/homebrew/opt/libpcap/include,
+				);
+				LIBRARY_SEARCH_PATHS = (
+					/opt/homebrew/lib,
+					/opt/homebrew/opt/libpcap/lib,
+				);
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.4;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				OTHER_LDFLAGS = (
+					"-lavcodec",
+					"-lavformat",
+					"-lavdevice",
+					"-lavfilter",
+					"-lpostproc",
+					"-lswresample",
+					"-lswscale",
+					"-lpcap",
+				);
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		134860382E3A89D100257987 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = LMQ4N7AAZH;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)/../../engine",
+					/opt/homebrew/include,
+					/opt/homebrew/opt/libpcap/include,
+				);
+				LIBRARY_SEARCH_PATHS = (
+					/opt/homebrew/lib,
+					/opt/homebrew/opt/libpcap/lib,
+				);
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.4;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				OTHER_LDFLAGS = (
+					"-lavcodec",
+					"-lavformat",
+					"-lavdevice",
+					"-lavfilter",
+					"-lpostproc",
+					"-lswresample",
+					"-lswscale",
+					"-lpcap",
+				);
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		1348603A2E3A89D100257987 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "RTP Analyzer App/RTP_Analyzer_App.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = LMQ4N7AAZH;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					/opt/homebrew/lib,
+					/opt/homebrew/opt/libpcap/lib,
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					/opt/homebrew/Cellar/ffmpeg/7.1.1_3/lib,
+				);
+				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = (
+					"-lavcodec",
+					"-lavdevice",
+					"-lavfilter",
+					"-lavformat",
+					"-lpostproc",
+					"-lswresample",
+					"-lswscale",
+					"-lpcap",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "Vonage.RTP-Analyzer-App";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "RTP Analyzer App/RTP Analyzer App-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		1348603B2E3A89D100257987 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "RTP Analyzer App/RTP_Analyzer_App.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = LMQ4N7AAZH;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					/opt/homebrew/lib,
+					/opt/homebrew/opt/libpcap/lib,
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					/opt/homebrew/Cellar/ffmpeg/7.1.1_3/lib,
+				);
+				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = (
+					"-lavcodec",
+					"-lavdevice",
+					"-lavfilter",
+					"-lavformat",
+					"-lpostproc",
+					"-lswresample",
+					"-lswscale",
+					"-lpcap",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "Vonage.RTP-Analyzer-App";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "RTP Analyzer App/RTP Analyzer App-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		1348603D2E3A89D100257987 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = LMQ4N7AAZH;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.4;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "Vonage.RTP-Analyzer-AppTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/RTP Analyzer App.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/RTP Analyzer App";
+			};
+			name = Debug;
+		};
+		1348603E2E3A89D100257987 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = LMQ4N7AAZH;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.4;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "Vonage.RTP-Analyzer-AppTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/RTP Analyzer App.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/RTP Analyzer App";
+			};
+			name = Release;
+		};
+		134860402E3A89D100257987 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = LMQ4N7AAZH;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "Vonage.RTP-Analyzer-AppUITests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = "RTP Analyzer App";
+			};
+			name = Debug;
+		};
+		134860412E3A89D100257987 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = LMQ4N7AAZH;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "Vonage.RTP-Analyzer-AppUITests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = "RTP Analyzer App";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		134860122E3A89D000257987 /* Build configuration list for PBXProject "RTP Analyzer App" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				134860372E3A89D100257987 /* Debug */,
+				134860382E3A89D100257987 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		134860392E3A89D100257987 /* Build configuration list for PBXNativeTarget "RTP Analyzer App" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1348603A2E3A89D100257987 /* Debug */,
+				1348603B2E3A89D100257987 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1348603C2E3A89D100257987 /* Build configuration list for PBXNativeTarget "RTP Analyzer AppTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1348603D2E3A89D100257987 /* Debug */,
+				1348603E2E3A89D100257987 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1348603F2E3A89D100257987 /* Build configuration list for PBXNativeTarget "RTP Analyzer AppUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				134860402E3A89D100257987 /* Debug */,
+				134860412E3A89D100257987 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 1348600F2E3A89D000257987 /* Project object */;
+}

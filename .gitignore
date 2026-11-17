@@ -1,0 +1,41 @@
+# macOS Finder / AppleDouble / zip resource-fork junk
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+__MACOSX/
+
+# Xcode user state and build products
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+DerivedData/
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM
+*.dSYM.zip
+*.app
+build/
+timeline.xctimeline
+playground.xcworkspace
+
+# CLion / AppCode
+.idea/
+
+# CMake (out-of-source builds; do not configure inside engine/)
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+CTestTestfile.cmake
+Testing/
+cmake-build-*/
+
+# Object files and libraries
+*.o
+*.obj
+*.a
+*.so
+*.dylib
