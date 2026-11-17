@@ -61,6 +61,7 @@ add_library(rtp_analyzer STATIC
   SpeexObj.cpp
   VP8Obj.cpp
   VP9Obj.cpp
+  process.cpp
 )
 
 target_include_directories(rtp_analyzer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -89,6 +90,9 @@ target_link_libraries(rtp_detect_core PUBLIC PkgConfig::PCAP Threads::Threads)
 add_executable(rtp_detect "${CMAKE_CURRENT_SOURCE_DIR}/../tools/rtp_detect.cpp")
 target_link_libraries(rtp_detect PRIVATE rtp_detect_core)
 
+add_executable(rtp_process "${CMAKE_CURRENT_SOURCE_DIR}/../tools/rtp_process.cpp")
+target_link_libraries(rtp_process PRIVATE rtp_analyzer)
+
 enable_testing()
 add_test(
   NAME linphone_small
@@ -100,4 +104,10 @@ add_test(
   NAME synthetic_rtp
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_synthetic_rtp.py"
           "$<TARGET_FILE:rtp_detect>"
+)
+add_test(
+  NAME process_selected
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_process.py"
+          "$<TARGET_FILE:rtp_process>"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/linphone_small.pcap"
 )
