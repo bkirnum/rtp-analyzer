@@ -29,3 +29,4 @@ jobs:
         run: |
           python3 tests/check_linphone_small.py build/rtp_detect tests/data/linphone_small.pcap
           python3 tests/check_synthetic_rtp.py build/rtp_detect
+          python3 tests/check_process.py build/rtp_process tests/data/linphone_small.pcap

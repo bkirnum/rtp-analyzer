@@ -129,7 +129,7 @@ std::string endpoint(const std::string& ip, int port) {
 }
 
 std::string rtp_key(const FlowKey& flow, const std::string& ssrc) {
-  return "udp|" + endpoint(flow.src_ip, flow.src_port) + "|" + endpoint(flow.dst_ip, flow.dst_port) + "|" + ssrc;
+  return make_rtp_stream_key(flow.src_ip, flow.src_port, flow.dst_ip, flow.dst_port, ssrc);
 }
 
 std::string other_key(const FlowKey& flow, const std::string& kind) {

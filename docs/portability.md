@@ -86,6 +86,8 @@ RTP rows are one per 4-tuple plus SSRC. Codec text comes from SIP/SDP (`codec_so
 
 The existing `pcap_parser::parse` process path is unchanged.
 
+`process_selected_streams` takes that key list plus an optional codec override (`name/clock` or `name/clock/channels`, for example `opus/48000/2`). Only selected RTP streams are written. A key that was not detected is an error. A selected stream with no SDP codec and no override is an error. The CLI is `rtp_process --select selection.json capture.pcap -o outdir`. JSON selection is `{"streams":[{"key":"...","codec":"PCMU/8000"}]}`. `codec` may be omitted when SDP already names the stream.
+
 `tests/data/linphone_small.pcap` is the first 776 packets of a 2012 Linphone lab capture. Detection finds two PCMU streams on payload type 0 and two H.264 streams on payload type 102, all labeled from SIP SDP. `tests/check_linphone_small.py` checks those four keys and packet counts. Keep committed captures to one or two small files.
 
 ## Detecting streams vs processing them

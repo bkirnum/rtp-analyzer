@@ -4,6 +4,14 @@
 #include <string>
 #include <vector>
 
+// Stable id for one RTP direction. rtp_detect prints this as `key`.
+// A later process pass selects streams with this exact string.
+inline std::string make_rtp_stream_key(const std::string& src_ip, int src_port,
+                                       const std::string& dst_ip, int dst_port,
+                                       const std::string& ssrc) {
+  return "udp|" + src_ip + ":" + std::to_string(src_port) + "|" + dst_ip + ":" + std::to_string(dst_port) + "|" + ssrc;
+}
+
 // Detection only. It does not construct media_stream, open output files,
 // decode media, or call the UI codec callback.
 //
