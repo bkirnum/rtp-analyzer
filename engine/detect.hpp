@@ -1,0 +1,74 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+// Detection only. It does not construct media_stream, open output files,
+// decode media, or call the UI codec callback.
+//
+// A later process pass should accept the stable `key` of each candidate:
+//   rtp:  udp|<src_ip>:<src_port>|<dst_ip>:<dst_port>|<ssrc>
+//   stun: udp|<src_ip>:<src_port>|<dst_ip>:<dst_port>|stun
+//   dtls: udp|<src_ip>:<src_port>|<dst_ip>:<dst_port>|dtls
+//   other non-RTP the packet parser still labeled as RTP (version != 2):
+//         udp|<src_ip>:<src_port>|<dst_ip>:<dst_port>|other
+// SSRC is the parser's "0x........" text. Real RTP is one candidate per
+// 4-tuple plus SSRC. STUN, DTLS, and other non-RTP are one candidate per
+// 4-tuple so a changing transaction id does not explode into one row per packet.
+
+struct PayloadTypeInfo {
+  int pt = -1;
+  std::string codec;
+  std::string codec_source;  // "sdp", "static_pt", or "unknown"
+  uint64_t packets = 0;
+};
+
+struct StreamFlag {
+  std::string name;
+  std::string reason;
+};
+
+struct RtpCandidate {
+  std::string key;
+  std::string transport;
+  std::string src_ip;
+  int src_port = 0;
+  std::string dst_ip;
+  int dst_port = 0;
+  std::string ssrc;
+  std::string kind;  // "rtp", "stun", "dtls", or "other"
+  std::string codec;
+  std::string codec_source;
+  std::vector<PayloadTypeInfo> payload_types;
+  uint64_t packet_count = 0;
+  double first_timestamp = 0;
+  double last_timestamp = 0;
+  double duration_seconds = 0;
+  int seq_first = -1;
+  int seq_last = -1;
+  uint64_t sequence_gaps = 0;
+  int64_t packets_lost_estimate = 0;
+  bool jitter_known = false;
+  double jitter_seconds = 0;
+  int clock_rate = 0;
+  uint64_t rtcp_packets = 0;
+  std::vector<StreamFlag> flags;
+  bool suspicious = false;
+  bool selected_by_default = true;
+};
+
+struct DetectResult {
+  std::string error;
+  uint64_t packets_read = 0;
+  uint64_t sip_packets = 0;
+  uint64_t rtp_packets = 0;
+  uint64_t rtcp_packets = 0;
+  uint64_t stun_packets = 0;
+  uint64_t dtls_packets = 0;
+  std::vector<RtpCandidate> candidates;
+};
+
+DetectResult detect_rtp_streams(const std::string& filename);
+std::string candidates_to_json(const DetectResult& result);
+std::string candidates_to_table(const DetectResult& result);

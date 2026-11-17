@@ -75,6 +75,8 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				CMakeLists.txt,
+				detect.cpp,
+				detect.hpp,
 			);
 			target = 134860162E3A89D000257987 /* RTP Analyzer App */;
 		};
