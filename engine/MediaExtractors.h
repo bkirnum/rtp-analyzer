@@ -31,9 +31,6 @@ class CG711Obj : public media_extractor_audio {
 public:
   CG711Obj(std::shared_ptr<packet> packet, std::string& codec, std::map<std::string, std::string>& options);
   void get_media(const uint8_t* payload, size_t payload_size, uint8_t* data, size_t& data_size);
-private:
-  static const int16_t ulaw_to_linear_[256];
-  static const int16_t alaw_to_linear_[256];
 };
 
 class CG722Obj : public media_extractor_audio {

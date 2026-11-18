@@ -25,9 +25,12 @@ const statusEl = document.querySelector("#status");
 const summaryEl = document.querySelector("#summary");
 const rowsEl = document.querySelector("#rows");
 const exportButton = document.querySelector("#export");
+const processButton = document.querySelector("#process");
+const resultsEl = document.querySelector("#results");
 
 let engine = null;
 let candidates = [];
+let captureBytes = null;
 
 function setStatus(text) {
   statusEl.textContent = text;
@@ -100,6 +103,8 @@ function render(result) {
     rowsEl.appendChild(tr);
   });
   exportButton.disabled = candidates.length === 0;
+  processButton.disabled = candidates.length === 0;
+  resultsEl.replaceChildren();
 }
 
 function selectionJson() {
@@ -116,10 +121,16 @@ function selectionJson() {
   return JSON.stringify({ streams: streams }, null, 2) + "\n";
 }
 
-async function detectBytes(bytes) {
+function mallocCopy(bytes) {
   const ptr = engine._malloc(bytes.length);
   const heap = engine.HEAPU8 || new Uint8Array(engine.wasmMemory.buffer);
   heap.set(bytes, ptr);
+  return ptr;
+}
+
+async function detectBytes(bytes) {
+  captureBytes = bytes;
+  const ptr = mallocCopy(bytes);
   const outPtr = engine._rtp_detect_json(ptr, bytes.length);
   const text = engine.UTF8ToString(outPtr);
   engine._free(outPtr);
@@ -128,6 +139,122 @@ async function detectBytes(bytes) {
   if (result.error) throw new Error(result.error);
   render(result);
   setStatus("Detected " + result.candidates.length + " rows.");
+  if (new URLSearchParams(location.search).get("process") === "1") processSelection();
+}
+
+function formatNumber(value, digits) {
+  return Number(value).toFixed(digits);
+}
+
+function downloadBlob(filename, blob) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function decodeBase64(text) {
+  const binary = atob(text || "");
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function addStat(list, label, value) {
+  const dt = document.createElement("dt");
+  dt.textContent = label;
+  const dd = document.createElement("dd");
+  dd.textContent = value;
+  list.append(dt, dd);
+}
+
+function renderResults(documentResult) {
+  resultsEl.replaceChildren();
+  const note = document.createElement("p");
+  note.className = "note";
+  note.textContent = "G.711 linear PCM uses the built-in tables and matches native rtp_process. Other codecs download the raw RTP payload. FFmpeg decoding is not in this page.";
+  resultsEl.appendChild(note);
+  (documentResult.streams || []).forEach((stream) => {
+    const card = document.createElement("article");
+    card.className = "result";
+    const title = document.createElement("h2");
+    title.textContent = stream.codec + " · " + stream.packets + " packets";
+    const key = document.createElement("code");
+    key.className = "key";
+    key.textContent = stream.key;
+    const list = document.createElement("dl");
+    addStat(list, "Packets", String(stream.packets));
+    addStat(list, "Lost packets", String(stream.lost_packets));
+    addStat(list, "Sequence errors", String(stream.sequence_errors));
+    addStat(list, "Duplicates", String(stream.duplicates));
+    addStat(list, "Out of order", String(stream.out_of_order));
+    addStat(list, "Duration", formatNumber(stream.duration_seconds, 3) + " s");
+    addStat(list, "Network jitter", formatNumber(stream.network_jitter_rtp_clock, 2) + " RTP clock (" + formatNumber(stream.network_jitter_ms, 3) + " ms)");
+    addStat(list, "RFC 3550 jitter", formatNumber(stream.rfc3550_jitter_rtp_clock, 2) + " RTP clock (" + formatNumber(stream.rfc3550_jitter_ms, 3) + " ms)");
+    addStat(list, "Drift", formatNumber(stream.drift_seconds, 6) + " s");
+    addStat(list, "Average bitrate", formatNumber(stream.average_bitrate_kbps, 2) + " kbps");
+    addStat(list, "Payload", String(stream.payload_bytes) + " bytes");
+    const downloads = document.createElement("div");
+    downloads.className = "downloads";
+    const csv = document.createElement("button");
+    csv.type = "button";
+    csv.textContent = "Download CSV";
+    csv.addEventListener("click", () => downloadBlob(stream.csv_name, new Blob([stream.csv], { type: "text/csv" })));
+    downloads.appendChild(csv);
+    if (stream.media_name) {
+      const media = document.createElement("button");
+      media.type = "button";
+      media.textContent = "Download PCM";
+      media.addEventListener("click", () => {
+        downloadBlob(stream.media_name, new Blob([decodeBase64(stream.media_base64)], { type: "application/octet-stream" }));
+      });
+      downloads.appendChild(media);
+    }
+    const payload = document.createElement("button");
+    payload.type = "button";
+    payload.textContent = "Download raw RTP payload";
+    payload.addEventListener("click", () => {
+      downloadBlob(stream.payload_name, new Blob([decodeBase64(stream.payload_base64)], { type: "application/octet-stream" }));
+    });
+    downloads.appendChild(payload);
+    card.append(title, key, list, downloads);
+    resultsEl.appendChild(card);
+  });
+}
+
+function processSelection() {
+  if (!captureBytes) {
+    setStatus("Open a capture first.");
+    return;
+  }
+  const json = selectionJson();
+  if (!JSON.parse(json).streams.length) {
+    setStatus("Tick at least one stream.");
+    return;
+  }
+  setStatus("Processing " + JSON.parse(json).streams.length + " streams…");
+  const selection = new TextEncoder().encode(json);
+  const dataPtr = mallocCopy(captureBytes);
+  const selPtr = engine._malloc(selection.length + 1);
+  const heap = engine.HEAPU8 || new Uint8Array(engine.wasmMemory.buffer);
+  heap.set(selection, selPtr);
+  heap[selPtr + selection.length] = 0;
+  const outPtr = engine._rtp_process_json(dataPtr, captureBytes.length, selPtr);
+  const text = engine.UTF8ToString(outPtr);
+  engine._free(outPtr);
+  engine._free(selPtr);
+  engine._free(dataPtr);
+  const result = JSON.parse(text);
+  if (result.error) {
+    resultsEl.replaceChildren();
+    setStatus(result.error);
+    return;
+  }
+  renderResults(result);
+  setStatus("Processed " + result.streams.length + " streams.");
+  resultsEl.scrollIntoView({block: "start"});
 }
 
 async function detectFile(file) {
@@ -151,6 +278,14 @@ document.querySelector("#sample").addEventListener("click", () => {
     })
     .then((buffer) => detectBytes(new Uint8Array(buffer)))
     .catch((error) => setStatus(error.message));
+});
+
+processButton.addEventListener("click", () => {
+  try {
+    processSelection();
+  } catch (error) {
+    setStatus(error.message);
+  }
 });
 
 exportButton.addEventListener("click", () => {

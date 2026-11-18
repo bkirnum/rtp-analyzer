@@ -50,6 +50,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake pkg-config g++ libpcap-dev libavcodec-dev libavutil-dev libswresample-dev
-          cmake -S engine -B build && cmake --build build --parallel --target rtp_detect
+          cmake -S engine -B build && cmake --build build --parallel --target rtp_detect --target rtp_process
       - name: WASM detect matches native
         run: python3 tests/check_wasm_detect.py build/rtp_detect web/rtp_detect.js tests/data/linphone_small.pcap
+      - name: WASM process CSV matches native
+        run: python3 tests/check_wasm_process.py build/rtp_process web/rtp_detect.js tests/data/linphone_small.pcap

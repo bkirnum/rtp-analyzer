@@ -57,6 +57,7 @@ add_library(rtp_analyzer STATIC
   parser_callbacks.c
   pcap_parser.cpp
   RedObj.cpp
+  selection.cpp
   SessionObj.cpp
   SpeexObj.cpp
   VP8Obj.cpp

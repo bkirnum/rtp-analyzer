@@ -81,6 +81,8 @@
 				pcap_file.hpp,
 				process.cpp,
 				process.hpp,
+				stream_stats.cpp,
+				stream_stats.hpp,
 			);
 			target = 134860162E3A89D000257987 /* RTP Analyzer App */;
 		};

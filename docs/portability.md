@@ -92,6 +92,8 @@ The existing `pcap_parser::parse` process path is unchanged.
 
 The browser page in `web/` compiles this detect library with Emscripten and reads the capture with `pcap_file.cpp` (classic pcap and a basic pcapng reader) instead of libpcap. `rtp_detect --memory` uses that same reader. The native default path still calls libpcap.
 
+`process_selected_streams_buffer` in `engine/stream_stats.cpp` is the FFmpeg-free stats path for that page. It reuses `parse_selection_json` and writes the same CSV rows as `media_stream::GetStatistics`. G.711 linear PCM uses `g711_tables.hpp`, the same tables `CG711Obj` uses when FFmpeg has no parser. Native `rtp_process` is unchanged and still links FFmpeg for every other codec. The WebAssembly link does not include libavcodec.
+
 ## Detecting streams vs processing them
 
 `pcap_parser::parse` is still one pass and is unchanged. `detect_rtp_streams` is the separate detect API.
@@ -107,7 +109,7 @@ A new stream is reported with `invokeSwiftCallbackFoundNewStream` only after tha
 Splitting this is a structural change to `pcap_parser::parse` and to session construction, not a rewrite of the codec objects.
 
 - Detection reuses `packet` parsing and the same port rules (both ports above 1023, not 1985, unless `ignore_port_rules_`). It groups RTP by source IP, source port, destination IP, destination port, and SSRC. The process path's `belongs_to` still has the quirk that a stream matches when only one of SSRC or payload type changes.
-- A process pass is still the current `insert` / `Process` / `get_media` path. It does not yet accept the detection keys.
+- Native `rtp_process` is still the `insert` / `Process` / `get_media` path, and it accepts the detection keys. The WebAssembly stats path accepts the same keys without constructing `media_stream`.
 - `media_stream`'s constructor and `Process` open the output directory, the CSV, and the decoder as soon as the first packet is accepted. Detection does not construct `media_stream`. `disable_media_generation` and `disable_csv_generation` skip the file writes on the process path but still build session and extractor state.
 - Codec choice, filter maps, and `global_options_` are process-wide globals, so two passes currently share and then clear that state (`session_manager::reset`).
-- For a later WebAssembly UI, the detect pass does not need FFmpeg. The process pass does, for every codec that is not the built-in G.711 tables. libpcap's offline reader, `std::filesystem` output, and the Swift callback boundary all have to become explicit inputs and result objects; the parse loop itself is ordinary C++.
+- The detect pass and the stats/CSV pass do not need FFmpeg. G.711 PCM uses the built-in tables. Every other codec still needs FFmpeg to produce the decoded media file. libpcap's offline reader, `std::filesystem` output, and the Swift callback boundary are explicit inputs and result objects on the WebAssembly stats path.
