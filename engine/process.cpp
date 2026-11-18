@@ -6,7 +6,6 @@
 #include "SessionObj.h"
 
 #include <algorithm>
-#include <cctype>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -29,117 +28,6 @@ struct Resolved {
   bool has_override = false;
   std::map<std::string, std::string> options;
 };
-
-std::string lower_copy(std::string text) {
-  for (char& ch : text) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-  return text;
-}
-
-bool canonical_codec(const std::string& requested, std::string& canonical) {
-  const std::string folded = lower_copy(requested);
-  for (auto it = global_map_codec_media_type::begin(); it != global_map_codec_media_type::end(); ++it) {
-    if (lower_copy(it->first) == folded) {
-      canonical = it->first;
-      return true;
-    }
-  }
-  return false;
-}
-
-bool split_codec(const std::string& text, std::string& codec, int& channels, std::string& error) {
-  std::vector<std::string> parts;
-  std::string current;
-  for (char ch : text) {
-    if (ch == '/') {
-      parts.push_back(current);
-      current.clear();
-    } else {
-      current.push_back(ch);
-    }
-  }
-  parts.push_back(current);
-  if (parts.size() < 2 || parts.size() > 3 || parts[0].empty() || parts[1].empty()) {
-    error = "codec must be name/clock or name/clock/channels, not \"" + text + "\"";
-    return false;
-  }
-  channels = 0;
-  if (parts.size() == 3) {
-    try {
-      channels = std::stoi(parts[2]);
-    } catch (...) {
-      error = "invalid channel count in codec \"" + text + "\"";
-      return false;
-    }
-    if (channels < 1) {
-      error = "invalid channel count in codec \"" + text + "\"";
-      return false;
-    }
-  }
-  if (!canonical_codec(parts[0] + "/" + parts[1], codec)) {
-    error = "unknown codec \"" + parts[0] + "/" + parts[1] + "\"";
-    return false;
-  }
-  return true;
-}
-
-std::map<std::string, std::string> codec_options(const std::string& codec, int channels) {
-  std::map<std::string, std::string> options;
-  const auto slash = codec.find('/');
-  if (slash != std::string::npos && slash + 1 < codec.size()) {
-    const std::string rate = codec.substr(slash + 1);
-    options["sample_rate"] = rate;
-    options["maxplaybackrate"] = rate;
-  }
-  if (channels > 0) {
-    options["channels"] = std::to_string(channels);
-    options["stereo"] = channels > 1 ? "1" : "0";
-  }
-  return options;
-}
-
-void skip_ws(const std::string& text, size_t& i) {
-  while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) i++;
-}
-
-bool parse_json_string(const std::string& text, size_t& i, std::string& value, std::string& error) {
-  skip_ws(text, i);
-  if (i >= text.size() || text[i] != '"') {
-    error = "invalid selection json: expected a string";
-    return false;
-  }
-  i++;
-  value.clear();
-  while (i < text.size()) {
-    const char ch = text[i++];
-    if (ch == '"') return true;
-    if (ch == '\\') {
-      if (i >= text.size()) break;
-      const char esc = text[i++];
-      if (esc == '"' || esc == '\\' || esc == '/') value.push_back(esc);
-      else if (esc == 'n') value.push_back('\n');
-      else if (esc == 't') value.push_back('\t');
-      else if (esc == 'r') value.push_back('\r');
-      else {
-        error = "invalid selection json: unsupported string escape";
-        return false;
-      }
-    } else {
-      value.push_back(ch);
-    }
-  }
-  error = "invalid selection json: unterminated string";
-  return false;
-}
-
-bool expect_char(const std::string& text, size_t& i, char expected, std::string& error) {
-  skip_ws(text, i);
-  if (i >= text.size() || text[i] != expected) {
-    error = std::string("invalid selection json: expected '") + expected + "'";
-    return false;
-  }
-  i++;
-  return true;
-}
 
 const uint8_t* udp_payload(const std::shared_ptr<packet>& parsed, size_t& size) {
   size = 0;
@@ -228,76 +116,6 @@ std::vector<std::string> list_files(const std::filesystem::path& directory) {
 
 }  // namespace
 
-bool parse_selection_json(const std::string& text, std::vector<StreamSelection>& streams, std::string& error) {
-  streams.clear();
-  size_t i = 0;
-  if (!expect_char(text, i, '{', error)) return false;
-  skip_ws(text, i);
-  std::string field;
-  if (!parse_json_string(text, i, field, error)) return false;
-  if (field != "streams") {
-    error = "invalid selection json: expected \"streams\"";
-    return false;
-  }
-  if (!expect_char(text, i, ':', error)) return false;
-  if (!expect_char(text, i, '[', error)) return false;
-  skip_ws(text, i);
-  if (i < text.size() && text[i] == ']') {
-    i++;
-  } else {
-    while (i < text.size()) {
-      if (!expect_char(text, i, '{', error)) return false;
-      StreamSelection selection;
-      bool saw_key = false;
-      skip_ws(text, i);
-      if (i >= text.size() || text[i] != '}') {
-        while (i < text.size()) {
-          std::string name;
-          std::string value;
-          if (!parse_json_string(text, i, name, error)) return false;
-          if (!expect_char(text, i, ':', error)) return false;
-          if (!parse_json_string(text, i, value, error)) return false;
-          if (name == "key") {
-            selection.key = value;
-            saw_key = true;
-          } else if (name == "codec") {
-            selection.codec = value;
-          } else {
-            error = "invalid selection json: unknown field \"" + name + "\"";
-            return false;
-          }
-          skip_ws(text, i);
-          if (i < text.size() && text[i] == ',') {
-            i++;
-            continue;
-          }
-          break;
-        }
-      }
-      if (!expect_char(text, i, '}', error)) return false;
-      if (!saw_key || selection.key.empty()) {
-        error = "invalid selection json: each stream needs a key";
-        return false;
-      }
-      streams.push_back(selection);
-      skip_ws(text, i);
-      if (i < text.size() && text[i] == ',') {
-        i++;
-        continue;
-      }
-      break;
-    }
-    if (!expect_char(text, i, ']', error)) return false;
-  }
-  if (!expect_char(text, i, '}', error)) return false;
-  skip_ws(text, i);
-  if (i != text.size()) {
-    error = "invalid selection json: trailing data";
-    return false;
-  }
-  return true;
-}
-
 ProcessResult process_selected_streams(const ProcessRequest& request) {
   ProcessResult result;
   if (request.streams.empty()) {
@@ -334,12 +152,12 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
     Resolved item;
     if (!selection.codec.empty()) {
       int channels = 0;
-      if (!split_codec(selection.codec, item.codec, channels, result.error)) {
+      if (!split_process_codec(selection.codec, item.codec, channels, result.error)) {
         result.error += " for " + selection.key;
         return result;
       }
       item.has_override = true;
-      item.options = codec_options(item.codec, channels);
+      item.options = process_codec_options(item.codec, channels);
     } else {
       if (found->second.payload_types.empty()) {
         result.error = "no codec for " + selection.key + "; pass a codec override";
@@ -352,7 +170,8 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
           return result;
         }
         std::string canonical;
-        if (!canonical_codec(codec->second, canonical)) {
+        std::string kind;
+        if (!lookup_process_codec(codec->second, canonical, kind)) {
           result.error = "SDP codec \"" + codec->second + "\" for " + selection.key + " is not supported";
           return result;
         }
@@ -409,7 +228,8 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
     std::string codec = item->second.codec;
     if (!item->second.has_override) {
       const auto sdp = seen[key].sdp_codec_by_pt.find(rtp->payload_type());
-      if (sdp == seen[key].sdp_codec_by_pt.end() || !canonical_codec(sdp->second, codec)) {
+      std::string kind;
+      if (sdp == seen[key].sdp_codec_by_pt.end() || !lookup_process_codec(sdp->second, codec, kind)) {
         result.error = "no codec for " + key + " payload type " + rtp->payload_type() + "; pass a codec override";
         pcap_close(pcap);
         return result;
