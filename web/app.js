@@ -174,7 +174,7 @@ function renderResults(documentResult) {
   resultsEl.replaceChildren();
   const note = document.createElement("p");
   note.className = "note";
-  note.textContent = "G.711 linear PCM uses the built-in tables and matches native rtp_process. Other codecs download the raw RTP payload. FFmpeg decoding is not in this page.";
+  note.textContent = "Audio streams decode to WAV. G.711 uses the built-in tables and matches native rtp_process. Other audio uses the LGPL FFmpeg build. Video stays a stats and payload download.";
   resultsEl.appendChild(note);
   (documentResult.streams || []).forEach((stream) => {
     const card = document.createElement("article");
@@ -196,8 +196,29 @@ function renderResults(documentResult) {
     addStat(list, "Drift", formatNumber(stream.drift_seconds, 6) + " s");
     addStat(list, "Average bitrate", formatNumber(stream.average_bitrate_kbps, 2) + " kbps");
     addStat(list, "Payload", String(stream.payload_bytes) + " bytes");
+    let player = null;
+    if (stream.decode_status === "ok" && stream.wav_base64) {
+      player = document.createElement("audio");
+      player.controls = true;
+      player.preload = "metadata";
+      const wavBytes = decodeBase64(stream.wav_base64);
+      player.src = URL.createObjectURL(new Blob([wavBytes], { type: "audio/wav" }));
+    } else if (stream.decode_message) {
+      player = document.createElement("p");
+      player.className = "note";
+      player.textContent = stream.decode_message;
+    }
     const downloads = document.createElement("div");
     downloads.className = "downloads";
+    if (stream.wav_name && stream.wav_base64) {
+      const wav = document.createElement("button");
+      wav.type = "button";
+      wav.textContent = "Download WAV";
+      wav.addEventListener("click", () => {
+        downloadBlob(stream.wav_name, new Blob([decodeBase64(stream.wav_base64)], { type: "audio/wav" }));
+      });
+      downloads.appendChild(wav);
+    }
     const csv = document.createElement("button");
     csv.type = "button";
     csv.textContent = "Download CSV";
@@ -219,7 +240,9 @@ function renderResults(documentResult) {
       downloadBlob(stream.payload_name, new Blob([decodeBase64(stream.payload_base64)], { type: "application/octet-stream" }));
     });
     downloads.appendChild(payload);
-    card.append(title, key, list, downloads);
+    card.append(title, key, list);
+    if (player) card.appendChild(player);
+    card.appendChild(downloads);
     resultsEl.appendChild(card);
   });
 }

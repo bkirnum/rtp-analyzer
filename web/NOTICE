@@ -1,0 +1,48 @@
+This page links FFmpeg.
+
+FFmpeg is licensed under the GNU Lesser General Public License, version 2.1
+or later. A copy of that license is at https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+and in the FFmpeg source tree this build uses.
+
+Version: n6.1.1 (git tag n6.1.1, the same release as FFmpeg 6.1.1)
+Source: https://github.com/FFmpeg/FFmpeg
+
+The WebAssembly build enables only these LGPL audio decoders:
+opus, adpcm_g722, g729, g723_1, amrnb, amrwb, gsm, adpcm_g726, ilbc, pcm_alaw, pcm_mulaw.
+The G.722 and G.726 decoders are registered as g722 and g726.
+
+Configure flags (also in web/build-ffmpeg.sh):
+
+  --disable-all
+  --disable-network
+  --disable-autodetect
+  --disable-pthreads
+  --disable-w32threads
+  --disable-os2threads
+  --disable-asm
+  --disable-debug
+  --disable-doc
+  --disable-programs
+  --disable-avdevice
+  --disable-avfilter
+  --disable-swscale
+  --disable-postproc
+  --disable-avformat
+  --enable-avcodec
+  --enable-avutil
+  --enable-swresample
+  --enable-decoder=opus,adpcm_g722,g729,g723_1,amrnb,amrwb,gsm,adpcm_g726,ilbc,pcm_alaw,pcm_mulaw
+  --cc=emcc --cxx=em++ --ar=emar --ranlib=emranlib --nm=emnm
+  --extra-cflags=-O2
+
+GPL and non-free components are not enabled. Video decoders are not enabled.
+Emscripten 7.0.0 is the toolchain used in CI.
+
+Because FFmpeg is linked statically into rtp_detect.wasm, you can relink the
+page against a modified FFmpeg:
+
+  FFMPEG_SRC=/path/to/your/FFmpeg sh web/relink-ffmpeg.sh
+
+That rebuilds the static libraries with the flags above and relinks the wasm
+module. Object files from the FFmpeg build are left in the FFmpeg source tree
+and under $FFMPEG_PREFIX (default $HOME/ffmpeg-wasm-prefix).

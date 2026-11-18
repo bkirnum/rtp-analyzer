@@ -131,6 +131,21 @@ select {
   gap: 8px;
 }
 
+footer {
+  padding: 0 20px 24px;
+  color: #555;
+}
+
+footer a {
+  color: inherit;
+}
+
+.result audio {
+  display: block;
+  width: min(420px, 100%);
+  margin: 0 0 10px;
+}
+
 .note {
   color: #555;
   margin: 0 0 12px;

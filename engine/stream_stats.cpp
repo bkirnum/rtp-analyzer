@@ -1,5 +1,6 @@
 #include "stream_stats.hpp"
 
+#include "audio_decode.hpp"
 #include "detect.hpp"
 #include "Packet.h"
 #include "g711_tables.hpp"
@@ -65,6 +66,7 @@ struct LiveStream {
   std::vector<uint8_t> media;
   size_t media_pos = 0;
   std::vector<uint8_t> payload;
+  std::vector<std::vector<uint8_t>> frames;
   StreamSummary summary;
 };
 
@@ -305,7 +307,10 @@ void accept_packet(LiveStream& stream, const std::shared_ptr<packet>& parsed, do
   const int payload_size = rtp->payload_size();
   if (payload && payload_size > 0) {
     stream.payload.insert(stream.payload.end(), payload, payload + payload_size);
+    stream.frames.emplace_back(payload, payload + payload_size);
     stream.summary.payload_bytes += static_cast<unsigned>(payload_size);
+  } else {
+    stream.frames.emplace_back();
   }
 
   unsigned silence_bytes = 0;
@@ -544,6 +549,17 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
         stream->summary.csv = stream->csv;
         stream->summary.media = stream->media;
         stream->summary.payload = stream->payload;
+        std::string stem = stream->summary.csv_name;
+        const auto dot = stem.rfind('.');
+        if (dot != std::string::npos) stem.erase(dot);
+        const AudioWav wav = decode_stream_wav(stream->resolved.codec, stream->resolved.media_kind, stem, stream->frames,
+                                               stream->media, stream->resolved.sample_rate, stream->resolved.channels);
+        stream->summary.decode_status = wav.status;
+        stream->summary.decode_message = wav.message;
+        stream->summary.wav_name = wav.name;
+        stream->summary.wav = wav.bytes;
+        stream->summary.wav_sample_rate = wav.sample_rate;
+        stream->summary.wav_channels = wav.channels;
         result.streams.push_back(stream->summary);
         break;
       }
@@ -583,6 +599,12 @@ std::string process_result_json(const MemoryProcessResult& result) {
     out << ",\"media_base64\":" << json_escape(base64_encode(stream.media));
     out << ",\"payload_name\":" << json_escape(stream.payload_name);
     out << ",\"payload_base64\":" << json_escape(base64_encode(stream.payload));
+    out << ",\"decode_status\":" << json_escape(stream.decode_status);
+    out << ",\"decode_message\":" << json_escape(stream.decode_message);
+    out << ",\"wav_name\":" << json_escape(stream.wav_name);
+    out << ",\"wav_sample_rate\":" << stream.wav_sample_rate;
+    out << ",\"wav_channels\":" << stream.wav_channels;
+    out << ",\"wav_base64\":" << json_escape(base64_encode(stream.wav));
     out << "}";
   }
   out << "]}";

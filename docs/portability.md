@@ -92,7 +92,7 @@ The existing `pcap_parser::parse` process path is unchanged.
 
 The browser page in `web/` compiles this detect library with Emscripten and reads the capture with `pcap_file.cpp` (classic pcap and a basic pcapng reader) instead of libpcap. `rtp_detect --memory` uses that same reader. The native default path still calls libpcap.
 
-`process_selected_streams_buffer` in `engine/stream_stats.cpp` is the FFmpeg-free stats path for that page. It reuses `parse_selection_json` and writes the same CSV rows as `media_stream::GetStatistics`. G.711 linear PCM uses `g711_tables.hpp`, the same tables `CG711Obj` uses when FFmpeg has no parser. Native `rtp_process` is unchanged and still links FFmpeg for every other codec. The WebAssembly link does not include libavcodec.
+`process_selected_streams_buffer` in `engine/stream_stats.cpp` reuses `parse_selection_json` and writes the same CSV rows as `media_stream::GetStatistics`. G.711 linear PCM uses `g711_tables.hpp`, the same tables `CG711Obj` uses when FFmpeg has no parser. The browser module also links a slim LGPL FFmpeg (see `web/NOTICE`) and `engine/audio_decode.cpp` turns audio payloads into WAV. PCMU and PCMA WAV files are those table samples in a WAV header, so they match native `rtp_process`. Video objects are not in the WebAssembly link. Native `rtp_process` is unchanged.
 
 ## Detecting streams vs processing them
 
