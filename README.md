@@ -2,6 +2,20 @@
 
 Post-processes Wireshark and other pcap captures. It finds RTP streams, splits them, and writes a CSV per stream from capture timestamps and RTP header fields (used mainly for jitter) plus a media file when the payload is not encrypted.
 
+## Why use RTP Analyzer
+
+Use it to analyze and debug network problems that degrade media quality in WebRTC and SIP/VoIP calls.
+
+Choppy, robotic, or dropped audio and video often come from packet loss, jitter, reordering, duplicates, or clock drift. Take a Wireshark or tcpdump capture. The tool finds the RTP streams, reading codecs from SIP/SDP when the capture has it. Well-known payload types such as PCMU are recognized without SDP, and you can assign a codec to any stream SDP did not name. Keep the streams that are the call, and leave the rest out.
+
+For each selected stream it reports packets, loss, sequence errors, duplicates, out-of-order packets, jitter (the browser summary includes an RFC 3550 estimate), clock drift, duration, and bitrate. It writes a CSV of the per-packet capture timestamps and RTP header fields for graphing. When the payload is unencrypted and the codec is supported, it also produces decoded audio you can play.
+
+The packet stats and the decoded audio answer different questions. Loss, jitter, reordering, and drift describe the network. A clean timeline with bad audio points at the endpoint or the codec. Run both directions of a call as separate streams, or run the same check on a capture from before a network change and one from after.
+
+The browser page does this in WebAssembly. The capture is read locally and is not uploaded.
+
+Limits today: SRTP-encrypted media cannot be decoded. EVS and EVRC decoding is not supported yet. Video streams get stats, a CSV, and the raw payload only.
+
 The tree is the July 2025 macOS app ("RTP Analyzer App") and its C++ engine. The engine sources match that drop, plus the standard headers required to compile with GCC and Apple Clang.
 
 ## Layout
@@ -9,7 +23,7 @@ The tree is the July 2025 macOS app ("RTP Analyzer App") and its C++ engine. The
 - `engine/` — C++ core: pcap parsing, RTP/SIP packet decode, sessions, jitter buffer, WAV/IVF containers, and the codec objects. `engine/CMakeLists.txt` builds the full library (needs FFmpeg) and `rtp_detect`, a detection tool that does not.
 - `tools/rtp_detect.cpp` — CLI for the detection pass: `rtp_detect <file.pcap> [--json]`.
 - `tools/rtp_process.cpp` — CLI harness for processing a selection: `rtp_process --select selection.json capture.pcap -o outdir`.
-- `web/` — browser page that runs detection and the FFmpeg-free stats pass in WebAssembly. The pcap stays on the machine. FFmpeg decoding is not in this page yet.
+- `web/` — browser page that runs detection, per-stream stats, and audio decode in WebAssembly. The pcap stays on the machine.
 
 ## Browser page
 
