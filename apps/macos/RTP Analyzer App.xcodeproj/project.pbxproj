@@ -83,6 +83,8 @@
 				process.hpp,
 				stream_stats.cpp,
 				stream_stats.hpp,
+				audio_decode.cpp,
+				audio_decode.hpp,
 			);
 			target = 134860162E3A89D000257987 /* RTP Analyzer App */;
 		};

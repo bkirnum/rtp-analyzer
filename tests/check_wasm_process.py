@@ -66,10 +66,36 @@ def main() -> int:
             item = next((entry for entry in streams if entry["media_name"] == pcm.name), None)
             if item is None:
                 return fail("wasm did not write " + pcm.name)
-            if base64.b64decode(item["media_base64"]) != pcm.read_bytes():
+            native_pcm = pcm.read_bytes()
+            if base64.b64decode(item["media_base64"]) != native_pcm:
                 return fail("pcm differs: " + pcm.name)
+            if item.get("decode_status") != "ok":
+                return fail("pcmu decode status " + str(item.get("decode_status")) + " " + str(item.get("decode_message")))
+            wav = base64.b64decode(item["wav_base64"])
+            if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE" or wav[36:40] != b"data":
+                return fail("wav header is not PCM: " + pcm.name)
+            data_size = int.from_bytes(wav[40:44], "little")
+            if wav[44:44 + data_size] != native_pcm:
+                return fail("wav samples differ from native pcm: " + pcm.name)
             if not item["payload_base64"]:
                 return fail("missing raw payload for " + pcm.name)
+        video_key = "udp|203.0.113.8:9078|203.0.113.10:57346|0x00000222"
+        video_select = root / "h264.json"
+        video_select.write_text(json.dumps({"streams": [{"key": video_key}]}))
+        video = subprocess.run(
+            ["node", "tests/wasm_process.js", wasm_js, capture, str(video_select)],
+            check=False, capture_output=True, text=True,
+        )
+        if video.returncode != 0:
+            return fail(video.stderr or video.stdout)
+        video_doc = json.loads(video.stdout)
+        if video_doc.get("error") or len(video_doc["streams"]) != 1:
+            return fail("video process failed: " + str(video_doc.get("error")))
+        h264 = video_doc["streams"][0]
+        if h264["packets"] < 50 or not h264["csv"] or not h264["payload_base64"]:
+            return fail("video stream is missing stats or payload")
+        if h264.get("decode_status") or h264.get("wav_base64"):
+            return fail("video stream was decoded")
     print("wasm process matches native")
     return 0
 

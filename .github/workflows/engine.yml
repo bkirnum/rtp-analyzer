@@ -40,18 +40,29 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
           cd "$HOME/emsdk"
-          ./emsdk install latest
-          ./emsdk activate latest
+          ./emsdk install 7.0.0
+          ./emsdk activate 7.0.0
+      - name: Cache the slim FFmpeg build
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.home }}/ffmpeg-wasm-prefix
+          key: ffmpeg-n6.1.1-emsdk-7.0.0-lgpl-audio-v2
+      - name: Build slim LGPL FFmpeg
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          sh web/build-ffmpeg.sh
       - name: Build the detect module
         run: |
           source "$HOME/emsdk/emsdk_env.sh"
           sh web/build.sh web
-      - name: Install the native detect tool
+      - name: Install the native tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake pkg-config g++ libpcap-dev libavcodec-dev libavutil-dev libswresample-dev
+          sudo apt-get install -y cmake pkg-config g++ ffmpeg libpcap-dev libavcodec-dev libavutil-dev libswresample-dev
           cmake -S engine -B build && cmake --build build --parallel --target rtp_detect --target rtp_process
       - name: WASM detect matches native
         run: python3 tests/check_wasm_detect.py build/rtp_detect web/rtp_detect.js tests/data/linphone_small.pcap
-      - name: WASM process CSV matches native
+      - name: WASM process CSV and PCMU WAV match native
         run: python3 tests/check_wasm_process.py build/rtp_process web/rtp_detect.js tests/data/linphone_small.pcap
+      - name: WASM Opus decode
+        run: python3 tests/check_wasm_opus.py web/rtp_detect.js

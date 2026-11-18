@@ -6,10 +6,10 @@
 #include <string>
 #include <vector>
 
-// FFmpeg-free processing of the streams named by the selection API.
-// CSV rows follow media_stream::GetStatistics. G.711 linear PCM uses the
-// same tables as CG711Obj. Other codecs get the raw RTP payload only;
-// decoded audio that needs FFmpeg is left for a later build.
+// Stats for the streams named by the selection API. CSV rows follow
+// media_stream::GetStatistics. G.711 linear PCM uses the same tables as
+// CG711Obj. Audio streams also produce a WAV: G.711 from those tables, other
+// audio from the slim LGPL FFmpeg build linked into the WebAssembly module.
 
 struct StreamSummary {
   std::string key;
@@ -36,6 +36,12 @@ struct StreamSummary {
   std::vector<uint8_t> media;
   std::string payload_name;
   std::vector<uint8_t> payload;
+  std::string decode_status;
+  std::string decode_message;
+  std::string wav_name;
+  std::vector<uint8_t> wav;
+  int wav_sample_rate = 0;
+  int wav_channels = 0;
 };
 
 struct MemoryProcessResult {
