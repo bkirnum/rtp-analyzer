@@ -18,6 +18,7 @@
 #include "Options.h"
 #include "pcap_file.hpp"
 #include "Packet.h"
+#include "static_payload.hpp"
 
 // Packet.cpp expects the same globals the process path defines in SessionObj.cpp.
 // This detect library is not linked with SessionObj (or FFmpeg), so it owns copies.
@@ -35,18 +36,6 @@ std::map<std::string, std::string> global_map_udp_port_filter_dst_ = {
 };
 
 namespace {
-
-const std::map<std::string, std::string> kStaticPayloadCodec = {
-    {"0", "PCMU/8000"},
-    {"2", "G721/8000"},
-    {"3", "GSM/8000"},
-    {"4", "G723/8000"},
-    {"8", "PCMA/8000"},
-    {"9", "G722/8000"},
-    {"13", "CN/8000"},
-    {"18", "G729/8000"},
-    {"34", "H263/90000"},
-};
 
 struct FlowKey {
   std::string src_ip;
@@ -237,8 +226,7 @@ RtpCandidate finish_rtp(RtpAccum& acc, const std::map<std::string, std::map<std:
     if (sdp_port != sdp_codecs.end() && sdp_port->second.count(item.first)) {
       info.codec = sdp_port->second.at(item.first);
       info.codec_source = "sdp";
-    } else if (kStaticPayloadCodec.count(item.first)) {
-      info.codec = kStaticPayloadCodec.at(item.first);
+    } else if (lookup_static_payload_codec(item.first, info.codec)) {
       info.codec_source = "static_pt";
     } else {
       info.codec_source = "unknown";
@@ -444,7 +432,7 @@ void feed_packet(DetectSession& session, double capture_time, int link_layer_typ
     const std::string pt = rtp->payload_type();
     const std::string dst_port = udp->port_dst();
     if (session.sdp_codecs.count(dst_port) && session.sdp_codecs[dst_port].count(pt)) clock = clock_rate_of(session.sdp_codecs[dst_port][pt]);
-    else if (kStaticPayloadCodec.count(pt)) clock = clock_rate_of(kStaticPayloadCodec.at(pt));
+    else if (std::string static_codec; lookup_static_payload_codec(pt, static_codec)) clock = clock_rate_of(static_codec);
     note_jitter(acc, capture_time, rtp->timestamp(), clock);
 }
 

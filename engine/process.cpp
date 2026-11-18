@@ -4,8 +4,10 @@
 #include "Options.h"
 #include "Packet.h"
 #include "SessionObj.h"
+#include "static_payload.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -104,6 +106,26 @@ bool scan_capture(const std::string& filename, std::map<std::string, SeenStream>
   return true;
 }
 
+bool resolve_packet_codec(const SeenStream& seen, const Resolved& item, const std::string& payload_type,
+                          std::string& codec, std::string& kind) {
+  const auto sdp = seen.sdp_codec_by_pt.find(payload_type);
+  if (sdp != seen.sdp_codec_by_pt.end() && !sdp->second.empty() &&
+      lookup_process_codec(sdp->second, codec, kind)) {
+    return true;
+  }
+  std::string static_codec;
+  if (lookup_static_payload_codec(payload_type, static_codec) &&
+      lookup_process_codec(static_codec, codec, kind)) {
+    return true;
+  }
+  if (item.has_override) {
+    codec = item.codec;
+    lookup_process_codec(codec, codec, kind);
+    return true;
+  }
+  return false;
+}
+
 std::vector<std::string> list_files(const std::filesystem::path& directory) {
   std::vector<std::string> names;
   if (!std::filesystem::exists(directory)) return names;
@@ -143,12 +165,16 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
   if (!scan_capture(request.capture_path, seen, result.error)) return result;
 
   std::map<std::string, Resolved> resolved;
+  std::map<std::string, StreamProcessStatus> outcomes;
   for (const StreamSelection& selection : request.streams) {
     const auto found = seen.find(selection.key);
     if (found == seen.end()) {
       result.error = "unknown stream key: " + selection.key;
       return result;
     }
+    StreamProcessStatus outcome;
+    outcome.key = selection.key;
+    outcome.status = "ok";
     Resolved item;
     if (!selection.codec.empty()) {
       int channels = 0;
@@ -158,25 +184,36 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
       }
       item.has_override = true;
       item.options = process_codec_options(item.codec, channels);
+      std::string kind;
+      lookup_process_codec(item.codec, item.codec, kind);
     } else {
-      if (found->second.payload_types.empty()) {
-        result.error = "no codec for " + selection.key + "; pass a codec override";
-        return result;
-      }
+      std::string primary;
+      std::string primary_kind;
+      bool any = false;
       for (const std::string& pt : found->second.payload_types) {
-        const auto codec = found->second.sdp_codec_by_pt.find(pt);
-        if (codec == found->second.sdp_codec_by_pt.end() || codec->second.empty()) {
-          result.error = "no codec for " + selection.key + " payload type " + pt + "; pass a codec override";
-          return result;
-        }
-        std::string canonical;
+        std::string codec;
         std::string kind;
-        if (!lookup_process_codec(codec->second, canonical, kind)) {
-          result.error = "SDP codec \"" + codec->second + "\" for " + selection.key + " is not supported";
-          return result;
+        if (!resolve_packet_codec(found->second, item, pt, codec, kind)) continue;
+        any = true;
+        if (primary.empty() || is_sidecar_codec(primary)) {
+          primary = codec;
+          primary_kind = kind;
         }
       }
+      if (!any || primary.empty()) {
+        outcome.status = "error";
+        outcome.message = "no codec for " + selection.key + "; pass a codec override";
+        outcomes[selection.key] = outcome;
+        continue;
+      }
+      item.codec = primary;
+      (void)primary_kind;
     }
+    if (is_undecoded_audio_codec(item.codec)) {
+      outcome.status = "unsupported";
+      outcome.message = "decoding not supported yet";
+    }
+    outcomes[selection.key] = outcome;
     resolved[selection.key] = item;
   }
 
@@ -225,32 +262,39 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
     const auto item = resolved.find(key);
     if (item == resolved.end()) continue;
 
-    std::string codec = item->second.codec;
-    if (!item->second.has_override) {
-      const auto sdp = seen[key].sdp_codec_by_pt.find(rtp->payload_type());
-      std::string kind;
-      if (sdp == seen[key].sdp_codec_by_pt.end() || !lookup_process_codec(sdp->second, codec, kind)) {
-        result.error = "no codec for " + key + " payload type " + rtp->payload_type() + "; pass a codec override";
-        pcap_close(pcap);
-        return result;
-      }
-    }
+    std::string codec;
+    std::string kind;
+    if (!resolve_packet_codec(seen[key], item->second, rtp->payload_type(), codec, kind)) continue;
     std::map<std::string, std::string> options = item->second.options;
+    if (!item->second.has_override || is_sidecar_codec(codec)) options = process_codec_options(codec, 0);
     std::string capture_text = std::to_string(capture_time);
     bool added = false;
-    session* current = sessions.find_session(parsed);
-    if (!current) current = sessions.new_session(parsed, codec, options);
-    if (!current) {
-      result.error = "could not open a session for " + key;
-      pcap_close(pcap);
-      return result;
+    try {
+      session* current = sessions.find_session(parsed);
+      if (!current) current = sessions.new_session(parsed, codec, options);
+      if (!current) {
+        outcomes[key].status = "error";
+        outcomes[key].message = "could not open a session for " + key;
+        continue;
+      }
+      current->insert(parsed, capture_time - start_time, capture_text, codec, options, added);
+    } catch (const std::exception& ex) {
+      outcomes[key].status = "error";
+      outcomes[key].message = ex.what();
+    } catch (...) {
+      outcomes[key].status = "error";
+      outcomes[key].message = "processing failed";
     }
-    current->insert(parsed, capture_time - start_time, capture_text, codec, options, added);
   }
   }
   pcap_close(pcap);
 
-  for (const StreamSelection& selection : request.streams) result.processed_keys.push_back(selection.key);
+  for (const StreamSelection& selection : request.streams) {
+    const auto outcome = outcomes.find(selection.key);
+    if (outcome == outcomes.end()) continue;
+    result.processed_keys.push_back(selection.key);
+    result.stream_status.push_back(outcome->second);
+  }
   result.output_files = list_files(request.output_directory);
   return result;
 }

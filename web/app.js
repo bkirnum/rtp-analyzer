@@ -184,6 +184,9 @@ function renderResults(documentResult) {
     const key = document.createElement("code");
     key.className = "key";
     key.textContent = stream.key;
+    const status = document.createElement("p");
+    status.className = "note";
+    status.textContent = (stream.decode_status || "ok") + (stream.decode_message ? ": " + stream.decode_message : "");
     const list = document.createElement("dl");
     addStat(list, "Packets", String(stream.packets));
     addStat(list, "Lost packets", String(stream.lost_packets));
@@ -240,7 +243,7 @@ function renderResults(documentResult) {
       downloadBlob(stream.payload_name, new Blob([decodeBase64(stream.payload_base64)], { type: "application/octet-stream" }));
     });
     downloads.appendChild(payload);
-    card.append(title, key, list);
+    card.append(title, key, status, list);
     if (player) card.appendChild(player);
     card.appendChild(downloads);
     resultsEl.appendChild(card);

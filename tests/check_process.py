@@ -54,14 +54,14 @@ def ipv4_udp(src, dst, sport, dport, payload):
     return bytes.fromhex("001122334455aabbccddeeff0800") + header + udp
 
 
-def rtp(seq, timestamp):
-    return struct.pack(">BBHII", 0x80, 0, seq, timestamp, 0x01020304) + bytes(160)
+def rtp(seq, timestamp, pt=0):
+    return struct.pack(">BBHII", 0x80, pt, seq, timestamp, 0x01020304) + bytes(160)
 
 
-def synthetic_pcap(path):
+def synthetic_pcap(path, pt=0):
     packets = []
     for i in range(10):
-        frame = ipv4_udp("10.0.0.1", "10.0.0.2", 4000, 4002, rtp(1000 + i, 160 * i))
+        frame = ipv4_udp("10.0.0.1", "10.0.0.2", 4000, 4002, rtp(1000 + i, 160 * i, pt))
         packets.append(pcap_packet(1_700_000_000 + i * 0.02, frame))
     blob = struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1) + b"".join(packets)
     path.write_bytes(blob)
@@ -115,10 +115,12 @@ def main() -> int:
 
         synth = root / "synth.pcap"
         synthetic_pcap(synth)
+        dynamic = root / "dynamic.pcap"
+        synthetic_pcap(dynamic, 96)
         synth_key = "udp|10.0.0.1:4000|10.0.0.2:4002|0x01020304"
         no_codec = write_json(root, "no-codec.json", [{"key": synth_key}])
-        missing_codec = run(tool, ["--select", str(no_codec), str(synth), "-o", str(root / "bad-codec")])
-        if missing_codec.returncode == 0 or "no codec" not in missing_codec.stderr:
+        missing_codec = run(tool, ["--select", str(no_codec), str(dynamic), "-o", str(root / "bad-codec")])
+        if "no codec" not in (missing_codec.stderr + missing_codec.stdout):
             return fail("missing codec did not fail: " + missing_codec.stderr + missing_codec.stdout)
 
         override = write_json(root, "override.json", [{"key": synth_key, "codec": "PCMU/8000"}])

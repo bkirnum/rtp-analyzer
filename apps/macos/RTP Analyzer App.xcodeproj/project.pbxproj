@@ -77,6 +77,7 @@
 				CMakeLists.txt,
 				detect.cpp,
 				detect.hpp,
+				static_payload.hpp,
 				pcap_file.cpp,
 				pcap_file.hpp,
 				process.cpp,

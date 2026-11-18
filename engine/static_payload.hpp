@@ -1,0 +1,36 @@
+#pragma once
+
+#include <map>
+#include <string>
+
+// Payload types with a fixed encoding in RFC 3551. detect and process share
+// this table so a capture without SDP still names PCMU, CN, H.263, and the rest.
+inline const std::map<std::string, std::string>& static_payload_codecs() {
+  static const std::map<std::string, std::string> codecs = {
+      {"0", "PCMU/8000"},
+      {"2", "G721/8000"},
+      {"3", "GSM/8000"},
+      {"4", "G723/8000"},
+      {"8", "PCMA/8000"},
+      {"9", "G722/8000"},
+      {"13", "CN/8000"},
+      {"18", "G729/8000"},
+      {"34", "H263/90000"},
+  };
+  return codecs;
+}
+
+inline bool lookup_static_payload_codec(const std::string& payload_type, std::string& codec) {
+  const auto found = static_payload_codecs().find(payload_type);
+  if (found == static_payload_codecs().end()) return false;
+  codec = found->second;
+  return true;
+}
+
+inline bool is_sidecar_codec(const std::string& codec) {
+  return codec.rfind("CN/", 0) == 0 || codec.rfind("telephone-event/", 0) == 0;
+}
+
+inline bool is_undecoded_audio_codec(const std::string& codec) {
+  return codec.rfind("EVS", 0) == 0 || codec.rfind("EVRC", 0) == 0;
+}

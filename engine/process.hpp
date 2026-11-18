@@ -21,10 +21,17 @@ struct ProcessRequest {
   std::vector<StreamSelection> streams;
 };
 
+struct StreamProcessStatus {
+  std::string key;
+  std::string status;  // "ok", "unsupported", or "error"
+  std::string message;
+};
+
 struct ProcessResult {
   std::string error;
   std::vector<std::string> processed_keys;
   std::vector<std::string> output_files;
+  std::vector<StreamProcessStatus> stream_status;
 };
 
 // `text` is the selection document, not a filename:
