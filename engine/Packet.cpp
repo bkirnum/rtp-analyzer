@@ -489,6 +489,61 @@ media_port::media_port(const std::string& port)
    : port_(port) {
 }
 
+namespace {
+
+bool is_digit(char ch) { return ch >= '0' && ch <= '9'; }
+bool is_token_space(char ch) { return ch == ' ' || ch == '\t'; }
+
+// Line break at `from`. `skip` is 1 for LF or a bare CR, and 2 for CRLF.
+size_t line_break_at(const std::string& text, size_t from, size_t& skip) {
+  skip = 0;
+  if (from > text.size()) return std::string::npos;
+  const size_t lf = text.find('\n', from);
+  const size_t cr = text.find('\r', from);
+  if (lf == std::string::npos && cr == std::string::npos) return std::string::npos;
+  if (cr != std::string::npos && (lf == std::string::npos || cr < lf)) {
+    skip = (cr + 1 < text.size() && text[cr + 1] == '\n') ? 2 : 1;
+    return cr;
+  }
+  if (lf > from && text[lf - 1] == '\r') {
+    skip = 2;
+    return lf - 1;
+  }
+  skip = 1;
+  return lf;
+}
+
+std::string safe_substr(const std::string& text, size_t pos, size_t count = std::string::npos) {
+  if (pos > text.size()) return {};
+  if (count != std::string::npos && pos + count > text.size()) count = text.size() - pos;
+  return text.substr(pos, count);
+}
+
+bool next_line(std::string& text, std::string& line) {
+  if (text.empty()) return false;
+  size_t skip = 0;
+  const size_t end = line_break_at(text, 0, skip);
+  if (end == std::string::npos) {
+    line.swap(text);
+    text.clear();
+    return true;
+  }
+  line.assign(text, 0, end);
+  const size_t next = end + skip;
+  text.erase(0, next > text.size() ? text.size() : next);
+  return true;
+}
+
+std::string trim_copy(std::string text) {
+  size_t begin = 0;
+  while (begin < text.size() && is_token_space(text[begin])) begin++;
+  size_t end = text.size();
+  while (end > begin && (is_token_space(text[end - 1]) || text[end - 1] == '\r')) end--;
+  return text.substr(begin, end - begin);
+}
+
+}  // namespace
+
 session_initiation_protocol::session_initiation_protocol(const std::vector<uint8_t>& data, size_t start, size_t size)
    : application_layer::application_layer(start, size)
    , has_sdp_(false) {
@@ -506,12 +561,13 @@ session_initiation_protocol::session_initiation_protocol(const std::vector<uint8
    }
    has_sdp_ = true;
 
-   request_line_ = remaining.substr(0, remaining.find_first_of("\r\n"));
+   try {
+   request_line_ = safe_substr(remaining, 0, remaining.find_first_of("\r\n"));
    if (request_line_.length() >= remaining.length()) {
       reset();
       return;
    }
-   remaining = remaining.substr(request_line_.length() + 1);
+   remaining = safe_substr(remaining, request_line_.length() + 1);
    if (request_line_.empty()) {
       reset();
       return;
@@ -521,7 +577,12 @@ session_initiation_protocol::session_initiation_protocol(const std::vector<uint8
       return;
    }
 
-   remaining = remaining.substr(remaining.find_first_not_of("\r\n"));
+   const size_t header_start = remaining.find_first_not_of("\r\n");
+   if (header_start == std::string::npos) {
+      reset();
+      return;
+   }
+   remaining = safe_substr(remaining, header_start);
    if (remaining.empty()) {
       reset();
       return;
@@ -529,21 +590,17 @@ session_initiation_protocol::session_initiation_protocol(const std::vector<uint8
 
    if (std::string::npos != (pos_beg = remaining.find("From:"))) {
       pos_beg = remaining.find("sip:", pos_beg);
-      pos_end = remaining.find_first_of(">;\r\n", pos_beg);
-      if (std::string::npos == pos_end) {
-         from_ = remaining.substr(pos_beg);
-      } else {
-         from_ = remaining.substr(pos_beg, pos_end - pos_beg);
+      if (pos_beg != std::string::npos) {
+         pos_end = remaining.find_first_of(">;\r\n", pos_beg);
+         from_ = pos_end == std::string::npos ? safe_substr(remaining, pos_beg) : safe_substr(remaining, pos_beg, pos_end - pos_beg);
       }
    }
 
    if (std::string::npos != (pos_beg = remaining.find("To:"))) {
       pos_beg = remaining.find("sip:", pos_beg);
-      pos_end = remaining.find_first_of(">;\r\n", pos_beg);
-      if (std::string::npos == pos_end) {
-         to_ = remaining.substr(pos_beg);
-      } else {
-         to_ = remaining.substr(pos_beg, pos_end - pos_beg);
+      if (pos_beg != std::string::npos) {
+         pos_end = remaining.find_first_of(">;\r\n", pos_beg);
+         to_ = pos_end == std::string::npos ? safe_substr(remaining, pos_beg) : safe_substr(remaining, pos_beg, pos_end - pos_beg);
       }
    }
 
@@ -572,53 +629,41 @@ session_initiation_protocol::session_initiation_protocol(const std::vector<uint8
    const std::string connection_address("c=IN IP");
    if (std::string::npos != (pos_beg = remaining.find(connection_address))) {
       pos_beg += connection_address.length();
-      pos_beg += 2; // for the "4 " or the "6 "
+      if (pos_beg + 2 <= remaining.size()) pos_beg += 2; // for the "4 " or the "6 "
       pos_end = remaining.find_first_of("\r\n", pos_beg);
-      if (std::string::npos == pos_end) {
-         connection_address_ = remaining.substr(pos_beg);
-      } else {
-         connection_address_ = remaining.substr(pos_beg, pos_end - pos_beg);
-      }
+      connection_address_ = pos_end == std::string::npos ? safe_substr(remaining, pos_beg) : safe_substr(remaining, pos_beg, pos_end - pos_beg);
    }
 
-   // TBD - Could make this a while loop looking for all "m="
-   if (std::string::npos != (pos_beg = remaining.find("m=audio"))) {
-      pos_end = remaining.find_first_of("\r\n", pos_beg);
-     std::string description = remaining.substr(pos_beg, pos_end - pos_beg);
-      parse_media_description(description);
-      remaining = remaining.substr(pos_end);
-
-      if (std::string::npos != (pos_beg = remaining.find("a=rtcp:"))) {
-         pos_beg = remaining.find_first_of("0123456789", pos_beg);
-         pos_end = remaining.find_first_not_of("0123456789", pos_beg);
-         if (std::string::npos == pos_end) {
-            map_media_type_control_port_["audio"] = remaining.substr(pos_beg);
-         } else {
-            map_media_type_control_port_["audio"] = remaining.substr(pos_beg, pos_end - pos_beg);
+   // Every m= line, not only the first audio and first video. A later m= for
+   // the same media type replaces the port recorded for that type.
+   std::string scan = remaining;
+   std::string media_line;
+   while (next_line(scan, media_line)) {
+      if (media_line.compare(0, 2, "m=") != 0) continue;
+      parse_media_description(media_line);
+      std::string media_type;
+      if (media_line.find("m=audio") != std::string::npos) media_type = "audio";
+      else if (media_line.find("m=video") != std::string::npos) media_type = "video";
+      if (media_type.empty() || !map_media_type_port_.count(media_type)) continue;
+      const std::string port = map_media_type_port_[media_type];
+      std::string after = scan;
+      std::string attribute;
+      while (next_line(after, attribute)) {
+         if (attribute.compare(0, 2, "m=") == 0) break;
+         if (attribute.compare(0, 7, "a=rtcp:") == 0) {
+            const size_t digit = attribute.find_first_of("0123456789");
+            if (digit == std::string::npos) continue;
+            size_t digit_end = digit;
+            while (digit_end < attribute.size() && is_digit(attribute[digit_end])) digit_end++;
+            map_media_type_control_port_[media_type] = attribute.substr(digit, digit_end - digit);
+         } else if (attribute.compare(0, 10, "a=rtcp-mux") == 0) {
+            map_port_rtcp_mux_[port] = true;
+            map_media_type_control_port_[media_type] = port;
          }
-      } else if (std::string::npos != (pos_beg = remaining.find("a=rtcp-mux"))) {
-         map_port_rtcp_mux_[map_media_type_port_["audio"]] = true;
-         map_media_type_control_port_["audio"] = map_media_type_port_["audio"];
       }
    }
-   if (std::string::npos != (pos_beg = remaining.find("m=video"))) {
-      pos_end = remaining.find_first_of("\r\n", pos_beg);
-     std::string description = remaining.substr(pos_beg, pos_end - pos_beg);
-      parse_media_description(description);
-      remaining = remaining.substr(pos_end);
-
-      if (std::string::npos != (pos_beg = remaining.find("a=rtcp:"))) {
-         pos_beg = remaining.find_first_of("0123456789", pos_beg);
-         pos_end = remaining.find_first_not_of("0123456789", pos_beg);
-         if (std::string::npos == pos_end) {
-            map_media_type_control_port_["video"] = remaining.substr(pos_beg);
-         } else {
-            map_media_type_control_port_["video"] = remaining.substr(pos_beg, pos_end - pos_beg);
-         }
-      } else if (std::string::npos != (pos_beg = remaining.find("a=rtcp-mux"))) {
-         map_port_rtcp_mux_[map_media_type_port_["video"]] = true;
-         map_media_type_control_port_["video"] = map_media_type_port_["video"];
-      }
+   } catch (...) {
+      reset();
    }
 }
 
@@ -643,14 +688,15 @@ void session_initiation_protocol::parse_media_description(const std::string& med
    else return;
 
    pos_beg = media_description.find_first_of("0123456789");
+   if (pos_beg == std::string::npos) return;
    pos_end = media_description.find_first_not_of("0123456789", pos_beg);
    if (std::string::npos == pos_end) {
       //media port with no payload types??
-      port = media_description.substr(pos_beg);
+      port = safe_substr(media_description, pos_beg);
       map_media_type_port_[media_type] = port;
       map_port_media_type_[port] = media_type;
    } else {
-      port = media_description.substr(pos_beg, pos_end - pos_beg);
+      port = safe_substr(media_description, pos_beg, pos_end - pos_beg);
       map_media_type_port_[media_type] = port;
       map_port_media_type_[port] = media_type;
       if (std::string::npos != (pos_beg = media_description.find("RTP/AVP"))) map_port_encrypted_[map_media_type_port_[media_type]] = false;
@@ -665,107 +711,86 @@ void session_initiation_protocol::parse_media_description(const std::string& med
 }
 
 void session_initiation_protocol::codec_info(std::map<std::string, std::map<std::string, std::string>>& map_port_payload_type_codec, std::map<std::string, std::map<std::string, std::map<std::string, std::string>>>& map_payload_type_options) {
-  std::string sdp_remaining;
-   size_t pos = 0;
-
-   //Parse for "m=" and extract media info
-   sdp_remaining = session_initiation_protocol_;
-   while (std::string::npos != (pos = sdp_remaining.find("m="))) {
-      size_t pos_beg = pos;
-      size_t pos_end = 0;
-      pos_end = sdp_remaining.find_first_of("\r\n", pos_beg);
-     std::string description = sdp_remaining.substr(pos_beg, pos_end - pos_beg);
-      sdp_remaining = sdp_remaining.substr(pos_end);
-     std::string media_type;
-      if (std::string::npos != description.find("m=audio")) media_type = "audio";
-      if (std::string::npos != description.find("m=video")) media_type = "video";
-      if (media_type.empty()) {
-         continue;  // unknown media type
+  try {
+   std::string rest = session_initiation_protocol_;
+   std::string line;
+   std::string media_type;
+   std::string port;
+   while (next_line(rest, line)) {
+      line = trim_copy(line);
+      if (line.compare(0, 2, "m=") == 0) {
+         media_type.clear();
+         port.clear();
+         if (line.find("m=audio") != std::string::npos) media_type = "audio";
+         else if (line.find("m=video") != std::string::npos) media_type = "video";
+         if (media_type.empty()) continue;
+         parse_media_description(line);
+         if (map_media_type_port_.count(media_type)) port = map_media_type_port_[media_type];
+         continue;
       }
-      parse_media_description(description);
-
-      //Find and parse all "a=" and build payload codec map until npos or next "m=" is found.
-      while (std::string::npos != (pos = sdp_remaining.find("a=")) && (sdp_remaining.find("m=") != 0)) {
-         size_t pos_beg = pos + 2;
-         size_t pos_end = sdp_remaining.find(":", pos_beg);
-
-        std::string type = sdp_remaining.substr(pos_beg, pos_end - pos_beg);
-         if (type == "rtpmap") {
-           std::string payload_type;
-           std::string codec;
-           std::string rtpmap_codec;
-           std::string rtpmap_rate;
-           std::string rtpmap_channels;
-
-            sdp_remaining = sdp_remaining.substr(pos);
-            sdp_remaining = sdp_remaining.substr(sdp_remaining.find_first_of("0123456789"));
-            payload_type = sdp_remaining.substr(0, sdp_remaining.find_first_not_of("0123456789"));
-            sdp_remaining = sdp_remaining.substr(payload_type.length() + 1);
-
-            rtpmap_codec = sdp_remaining.substr(0, sdp_remaining.find_first_of(" /\r\n"));
-            sdp_remaining = sdp_remaining.substr(rtpmap_codec.length() + 1);
-            rtpmap_rate = sdp_remaining.substr(0, sdp_remaining.find_first_of(" /\r\n"));
-            sdp_remaining = sdp_remaining.substr(rtpmap_rate.length() + 1);
-            rtpmap_channels = sdp_remaining.substr(0, sdp_remaining.find_first_of(" /\r\n"));
-            sdp_remaining = sdp_remaining.substr(rtpmap_channels.length() + 1);
-            //EVS Kapanga hack - They offer EVS/-1 when it should be EVS/16000
-            if (rtpmap_codec == "EVS") {
-               if (rtpmap_rate == "-1") rtpmap_rate = "16000";
-            }
-            codec = rtpmap_codec + "/" + rtpmap_rate;
-
-            map_port_payload_type_codec[map_media_type_port_[media_type]][payload_type] = codec;
-            if (!rtpmap_channels.empty()) map_payload_type_options[media_type][payload_type]["rtpmap_channels"] = rtpmap_channels;
-            //For EVS sample rate and channnels are taken from rtpmap values
-            if (rtpmap_codec == "EVS") {
-               if (!rtpmap_rate.empty()) map_payload_type_options[media_type][payload_type]["sample_rate"] = rtpmap_rate;
-               if (!rtpmap_channels.empty()) map_payload_type_options[media_type][payload_type]["channels"] = rtpmap_channels;
-            }
-            global_map_port_payload_type_codec_[map_media_type_port_[media_type]][payload_type] = codec;
-         } else if (type == "fmtp") {
-           std::string fmtp_remaining;
-            size_t fmtp_pos = 0;
-           std::string payload_type;
-           std::string codec;
-
-            fmtp_remaining = sdp_remaining.substr(pos);
-            fmtp_remaining = fmtp_remaining.substr(0, fmtp_remaining.find_first_of("\r\n"));
-            sdp_remaining = sdp_remaining.substr(pos + fmtp_remaining.length() + 2);
-
-            fmtp_remaining = fmtp_remaining.substr(fmtp_remaining.find_first_of("0123456789"));
-
-            payload_type = fmtp_remaining.substr(0, fmtp_remaining.find_first_of(" "));
-            fmtp_remaining = fmtp_remaining.substr(payload_type.length() + 1);
-
-            codec = map_port_payload_type_codec[map_media_type_port_[media_type]][payload_type];
-
-            //Parse all attribute and place in options map
-            while (std::string::npos != (fmtp_pos = fmtp_remaining.find("="))) {
-              std::string option;
-              std::string value;
-
-               option = fmtp_remaining.substr(0, fmtp_remaining.find_first_of("="));
-               // trim leading spaces
-               size_t startpos = option.find_first_not_of(" \t");
-               if (std::string::npos != startpos) {
-                  option = option.substr(startpos);
-               }
-               fmtp_remaining = fmtp_remaining.substr(fmtp_pos + 1);
-
-               fmtp_pos = fmtp_remaining.find(";");
-               value = fmtp_remaining.substr(0, fmtp_remaining.find_first_of(";"));
-               fmtp_remaining = fmtp_remaining.substr(fmtp_pos + 1);
-               map_payload_type_options[media_type][payload_type][option] = value;
-            }
-         } else {
-           std::string remaining;
-            remaining = sdp_remaining.substr(pos);
-            remaining = remaining.substr(0, remaining.find_first_of("\r\n"));
-            sdp_remaining = sdp_remaining.substr(pos + remaining.length() + 2);
+      if (port.empty() || line.compare(0, 2, "a=") != 0) continue;
+      const size_t colon = line.find(':');
+      if (colon == std::string::npos || colon < 2) continue;
+      const std::string type = line.substr(2, colon - 2);
+      const std::string value = line.substr(colon + 1);
+      if (type == "rtpmap") {
+         size_t i = 0;
+         while (i < value.size() && is_token_space(value[i])) i++;
+         const size_t pt_begin = i;
+         while (i < value.size() && is_digit(value[i])) i++;
+         if (i == pt_begin) continue;
+         const std::string payload_type = value.substr(pt_begin, i - pt_begin);
+         while (i < value.size() && is_token_space(value[i])) i++;
+         const size_t name_begin = i;
+         while (i < value.size() && value[i] != '/' && !is_token_space(value[i])) i++;
+         if (i == name_begin || i >= value.size() || value[i] != '/') continue;
+         const std::string rtpmap_codec = value.substr(name_begin, i - name_begin);
+         i++;
+         const size_t rate_begin = i;
+         while (i < value.size() && value[i] != '/' && !is_token_space(value[i])) i++;
+         if (i == rate_begin) continue;
+         std::string rtpmap_rate = value.substr(rate_begin, i - rate_begin);
+         std::string rtpmap_channels;
+         if (i < value.size() && value[i] == '/') {
+            i++;
+            const size_t channel_begin = i;
+            while (i < value.size() && !is_token_space(value[i])) i++;
+            rtpmap_channels = value.substr(channel_begin, i - channel_begin);
+         }
+         //EVS Kapanga hack - They offer EVS/-1 when it should be EVS/16000
+         if (rtpmap_codec == "EVS" && rtpmap_rate == "-1") rtpmap_rate = "16000";
+         const std::string codec = rtpmap_codec + "/" + rtpmap_rate;
+         map_port_payload_type_codec[port][payload_type] = codec;
+         global_map_port_payload_type_codec_[port][payload_type] = codec;
+         if (!rtpmap_channels.empty()) map_payload_type_options[media_type][payload_type]["rtpmap_channels"] = rtpmap_channels;
+         if (rtpmap_codec == "EVS") {
+            if (!rtpmap_rate.empty()) map_payload_type_options[media_type][payload_type]["sample_rate"] = rtpmap_rate;
+            if (!rtpmap_channels.empty()) map_payload_type_options[media_type][payload_type]["channels"] = rtpmap_channels;
+         }
+      } else if (type == "fmtp") {
+         size_t i = 0;
+         while (i < value.size() && is_token_space(value[i])) i++;
+         const size_t pt_begin = i;
+         while (i < value.size() && is_digit(value[i])) i++;
+         if (i == pt_begin) continue;
+         const std::string payload_type = value.substr(pt_begin, i - pt_begin);
+         while (i < value.size() && is_token_space(value[i])) i++;
+         std::string params = value.substr(i);
+         while (!params.empty()) {
+            const size_t semi = params.find(';');
+            const std::string piece = semi == std::string::npos ? params : params.substr(0, semi);
+            params = semi == std::string::npos ? std::string() : params.substr(semi + 1);
+            const size_t eq = piece.find('=');
+            if (eq == std::string::npos || eq == 0) continue;
+            std::string option = trim_copy(piece.substr(0, eq));
+            const std::string option_value = piece.substr(eq + 1);
+            if (!option.empty()) map_payload_type_options[media_type][payload_type][option] = option_value;
          }
       }
    }
-   return;
+  } catch (...) {
+   // A broken SDP is skipped. Detection of the rest of the capture continues.
+  }
 }
 
 std::string session_initiation_protocol::media_port(const std::string& type) {

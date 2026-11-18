@@ -108,6 +108,11 @@ add_test(
           "$<TARGET_FILE:rtp_detect>"
 )
 add_test(
+  NAME sdp_parse
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_sdp_parse.py"
+          "$<TARGET_FILE:rtp_detect>"
+)
+add_test(
   NAME process_selected
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_process.py"
           "$<TARGET_FILE:rtp_process>"
