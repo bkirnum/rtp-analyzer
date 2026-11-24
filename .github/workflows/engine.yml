@@ -16,7 +16,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake pkg-config g++ libpcap-dev libavcodec-dev libavutil-dev libswresample-dev
+          sudo apt-get install -y cmake pkg-config g++ ffmpeg libpcap-dev libavcodec-dev libavutil-dev libswresample-dev
       - name: Configure and build
         run: cmake -S engine -B build && cmake --build build --parallel
       - name: Detect does not link FFmpeg
@@ -32,6 +32,7 @@ jobs:
           python3 tests/check_sdp_parse.py build/rtp_detect
           python3 tests/check_process.py build/rtp_process tests/data/linphone_small.pcap
           python3 tests/check_process_robust.py build/rtp_process
+          python3 tests/check_opus_stereo.py build/rtp_process
 
   wasm:
     name: WebAssembly

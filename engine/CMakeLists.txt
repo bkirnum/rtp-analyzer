@@ -123,3 +123,8 @@ add_test(
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_process_robust.py"
           "$<TARGET_FILE:rtp_process>"
 )
+add_test(
+  NAME opus_stereo_duration
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_opus_stereo.py"
+          "$<TARGET_FILE:rtp_process>"
+)

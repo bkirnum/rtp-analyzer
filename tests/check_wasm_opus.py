@@ -71,7 +71,7 @@ def rtp(seq, timestamp, payload):
     return struct.pack(">BBHII", 0x80, 111, seq, timestamp, 0x0A0B0C0D) + payload
 
 
-def tone_pcap(path):
+def tone_pcap(path, channels=1):
     with tempfile.TemporaryDirectory() as tmp:
         ogg = Path(tmp) / "tone.ogg"
         encoded = subprocess.run(
@@ -79,6 +79,7 @@ def tone_pcap(path):
                 "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                 "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.4",
                 "-c:a", "libopus", "-application", "audio", "-frame_duration", "20",
+                "-ac", str(channels),
                 str(ogg),
             ],
             check=False, capture_output=True, text=True,
@@ -154,6 +155,8 @@ def main() -> int:
         if not parsed or parsed[0] != 48000:
             return fail("opus wav is not 48000 Hz: " + str(parsed[:2] if parsed else None))
         rate, channels, data = parsed
+        if channels != 1:
+            return fail("opus wav channels %s, expected mono" % channels)
         samples = len(data) // (2 * channels)
         duration = samples / rate
         if not 0.2 <= duration <= 0.55:
@@ -165,6 +168,34 @@ def main() -> int:
         if peak < 1000:
             return fail("opus wav looks silent, peak %s" % peak)
         print("wasm opus decode ok duration %.3f peak %s" % (duration, peak))
+        stereo_capture = root / "stereo.pcap"
+        try:
+            stereo_frames = tone_pcap(stereo_capture, 2)
+        except RuntimeError as error:
+            return fail(str(error))
+        stereo_sel = root / "stereo.json"
+        stereo_sel.write_text(json.dumps({"streams": [{"key": key, "codec": "opus/48000/2"}]}))
+        stereo = subprocess.run(
+            ["node", "tests/wasm_process.js", wasm_js, str(stereo_capture), str(stereo_sel)],
+            check=False, capture_output=True, text=True,
+        )
+        if stereo.returncode != 0:
+            return fail(stereo.stderr or stereo.stdout)
+        stereo_doc = json.loads(stereo.stdout)
+        if stereo_doc.get("error") or not stereo_doc.get("streams") or stereo_doc["streams"][0].get("decode_status") != "ok":
+            message = stereo_doc.get("error")
+            if not message and stereo_doc.get("streams"):
+                message = stereo_doc["streams"][0].get("decode_message")
+            return fail("stereo opus decode failed: " + str(message))
+        stereo_wav = wav_samples(base64.b64decode(stereo_doc["streams"][0]["wav_base64"]))
+        if not stereo_wav or stereo_wav[0] != 48000 or stereo_wav[1] != 1:
+            return fail("stereo opus wav header: " + str(stereo_wav[:2] if stereo_wav else None))
+        stereo_samples = len(stereo_wav[2]) // 2
+        stereo_duration = stereo_samples / 48000
+        expected = stereo_frames * 960
+        if abs(stereo_samples - expected) > 960:
+            return fail("stereo opus %s samples, expected about %s from timestamps" % (stereo_samples, expected))
+        print("wasm opus stereo ok duration %.3f samples %s" % (stereo_duration, stereo_samples))
         evs = root / "evs.json"
         evs.write_text(json.dumps({"streams": [{"key": key, "codec": "EVS/16000"}]}))
         unsupported = subprocess.run(

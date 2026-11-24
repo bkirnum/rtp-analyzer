@@ -75,6 +75,16 @@ media_extractor::media_extractor(std::shared_ptr<packet> packet, std::string& co
     fprintf(stderr, "nullptr == avcodec_alloc_context3(%p) %s\n", av_codec_, av_codec_name.c_str());
     return;
   }
+  // Opus RTP is negotiated as opus/48000/2, and this decoder otherwise emits
+  // stereo. .i16lin.pcm is one mono channel, same as the other codecs.
+  if (codec_.find("opus") != std::string::npos) {
+#if defined(FFMPEG_5)
+    av_channel_layout_default(&av_codec_context_->ch_layout, 1);
+#else
+    av_codec_context_->channels = 1;
+    av_codec_context_->channel_layout = AV_CH_LAYOUT_MONO;
+#endif
+  }
   if (int ret = avcodec_open2(av_codec_context_, av_codec_, NULL) < 0) {
     fprintf(stderr, "%d == avcodec_open2(%p, %p, NULL) %s\n", ret, av_codec_context_, av_codec_, av_codec_name.c_str());
     return;
