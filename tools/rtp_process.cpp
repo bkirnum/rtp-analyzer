@@ -77,6 +77,11 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::cout << "processed " << result.processed_keys.size() << " streams\n";
+  for (const StreamProcessStatus& status : result.stream_status) {
+    std::cout << "stream " << status.key << " " << status.status;
+    if (!status.message.empty()) std::cout << " " << status.message;
+    std::cout << "\n";
+  }
   for (const std::string& file : result.output_files) std::cout << file << "\n";
   return 0;
 }

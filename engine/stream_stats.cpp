@@ -5,6 +5,7 @@
 #include "Packet.h"
 #include "g711_tables.hpp"
 #include "pcap_file.hpp"
+#include "static_payload.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -267,7 +268,7 @@ bool session_matches(const LiveSession& session, const std::shared_ptr<packet>& 
   return false;
 }
 
-void accept_packet(LiveStream& stream, const std::shared_ptr<packet>& parsed, double network_time, double absolute_time) {
+void accept_packet(LiveStream& stream, const std::shared_ptr<packet>& parsed, double network_time, double absolute_time, bool include_in_decode) {
   auto rtp = parsed->realtime_transport_protocol();
   const unsigned timestamp = rtp->timestamp();
   const uint16_t seq = rtp->seq_num();
@@ -307,16 +308,16 @@ void accept_packet(LiveStream& stream, const std::shared_ptr<packet>& parsed, do
   const int payload_size = rtp->payload_size();
   if (payload && payload_size > 0) {
     stream.payload.insert(stream.payload.end(), payload, payload + payload_size);
-    stream.frames.emplace_back(payload, payload + payload_size);
+    if (include_in_decode) stream.frames.emplace_back(payload, payload + payload_size);
     stream.summary.payload_bytes += static_cast<unsigned>(payload_size);
-  } else {
+  } else if (include_in_decode) {
     stream.frames.emplace_back();
   }
 
   unsigned silence_bytes = 0;
   unsigned decoded_bytes = 0;
   std::vector<uint8_t> frame;
-  if (g711_codec(stream.resolved.codec) && payload && payload_size > 0) {
+  if (include_in_decode && g711_codec(stream.resolved.codec) && payload && payload_size > 0) {
     if (stream.rtp_timestamp_delta > 0 && stream.rtp_timestamp_delta > static_cast<int>(stream.samples_prev) &&
         stream.samples_prev != 0 && stream.rtp_timestamp_delta > static_cast<int>(stream.rtp_samples_last)) {
       unsigned silence_samples = static_cast<unsigned>(stream.rtp_timestamp_delta) - stream.rtp_samples_last;
@@ -355,6 +356,26 @@ void accept_packet(LiveStream& stream, const std::shared_ptr<packet>& parsed, do
 }
 
 }  // namespace
+
+bool resolve_packet_codec(const SeenStream& seen, const Resolved& item, const std::string& payload_type,
+                          std::string& codec, std::string& kind) {
+  const auto sdp = seen.sdp_codec_by_pt.find(payload_type);
+  if (sdp != seen.sdp_codec_by_pt.end() && !sdp->second.empty() &&
+      lookup_process_codec(sdp->second, codec, kind)) {
+    return true;
+  }
+  std::string static_codec;
+  if (lookup_static_payload_codec(payload_type, static_codec) &&
+      lookup_process_codec(static_codec, codec, kind)) {
+    return true;
+  }
+  if (item.has_override) {
+    codec = item.codec;
+    lookup_process_codec(codec, codec, kind);
+    return true;
+  }
+  return false;
+}
 
 MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t size,
                                                    const std::vector<StreamSelection>& selection) {
@@ -431,25 +452,29 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
       resolved_item.has_override = true;
       resolved_item.options = process_codec_options(resolved_item.codec, channels);
     } else {
-      if (found->second.payload_types.empty()) {
-        result.error = "no codec for " + item.key + "; pass a codec override";
-        return result;
-      }
+      std::string primary;
+      std::string primary_kind;
+      bool any = false;
       for (const std::string& pt : found->second.payload_types) {
-        const auto codec = found->second.sdp_codec_by_pt.find(pt);
-        if (codec == found->second.sdp_codec_by_pt.end() || codec->second.empty()) {
-          result.error = "no codec for " + item.key + " payload type " + pt + "; pass a codec override";
-          return result;
-        }
-        std::string canonical;
+        std::string codec;
         std::string kind;
-        if (!lookup_process_codec(codec->second, canonical, kind)) {
-          result.error = "SDP codec \"" + codec->second + "\" for " + item.key + " is not supported";
-          return result;
+        if (!resolve_packet_codec(found->second, resolved_item, pt, codec, kind)) continue;
+        any = true;
+        if (primary.empty() || is_sidecar_codec(primary)) {
+          primary = codec;
+          primary_kind = kind;
         }
-        resolved_item.codec = canonical;
-        resolved_item.media_kind = kind;
       }
+      if (!any || primary.empty()) {
+        StreamSummary skipped;
+        skipped.key = item.key;
+        skipped.decode_status = "error";
+        skipped.decode_message = "no codec for " + item.key + "; pass a codec override";
+        result.streams.push_back(skipped);
+        continue;
+      }
+      resolved_item.codec = primary;
+      resolved_item.media_kind = primary_kind;
     }
     resolved_item.seconds_per_timestamp = process_seconds_per_timestamp(resolved_item.codec);
     process_stream_rate(resolved_item.codec, resolved_item.options, resolved_item.sample_rate, resolved_item.channels);
@@ -482,15 +507,10 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
                                                 ip->ip_address_dst(), std::stoi(udp->port_dst()), rtp->ssrc());
     const auto item = resolved.find(key);
     if (item == resolved.end()) return;
-    std::string codec = item->second.codec;
-    if (!item->second.has_override) {
-      const auto sdp = seen[key].sdp_codec_by_pt.find(rtp->payload_type());
-      std::string kind;
-      if (sdp == seen[key].sdp_codec_by_pt.end() || !lookup_process_codec(sdp->second, codec, kind)) {
-        result.error = "no codec for " + key + " payload type " + rtp->payload_type() + "; pass a codec override";
-        return;
-      }
-    }
+    std::string codec;
+    std::string kind;
+    if (!resolve_packet_codec(seen[key], item->second, rtp->payload_type(), codec, kind)) return;
+    const bool include_in_decode = !is_sidecar_codec(codec);
     LiveSession* session = nullptr;
     for (LiveSession& candidate : sessions) {
       if (session_matches(candidate, parsed)) {
@@ -522,10 +542,9 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
       stream->dst_port = udp->port_dst();
       stream->ssrc = rtp->ssrc();
       stream->resolved = item->second;
-      stream->resolved.codec = codec;
       stream->session_id = session->id;
       stream->summary.key = key;
-      stream->summary.codec = codec;
+      stream->summary.codec = item->second.codec;
       stream->summary.media_kind = stream->resolved.media_kind;
       stream->summary.clock_rate = clock_rate_of(codec);
       if (stream->summary.clock_rate == 0) {
@@ -535,7 +554,7 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
       }
       session->streams.push_back(stream);
     }
-    accept_packet(*stream, parsed, view.timestamp_seconds - start_time, view.timestamp_seconds);
+    accept_packet(*stream, parsed, view.timestamp_seconds - start_time, view.timestamp_seconds, include_in_decode);
   }, read_error);
   if (!result.error.empty()) return result;
   if (!processed || !read_error.empty()) {

@@ -209,6 +209,10 @@ void process_stream_rate(const std::string& codec, const std::map<std::string, s
       if (options.count("maxplaybackrate")) sample_rate = std::stoi(options.at("maxplaybackrate"));
       if (options.count("stereo")) channels = 1 + std::stoi(options.at("stereo"));
     } else {
+      const auto slash = codec.rfind('/');
+      if (slash != std::string::npos && slash + 1 < codec.size()) {
+        sample_rate = std::stoi(codec.substr(slash + 1));
+      }
       if (options.count("sample_rate")) sample_rate = std::stoi(options.at("sample_rate"));
       if (options.count("channels")) channels = std::stoi(options.at("channels"));
     }

@@ -23,14 +23,14 @@ enum Source_Format_t {forbidden, sub_QCIF, QCIF, CIF, FOURCIF, SIXTEENCIF, reser
 void CH263Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* data, size_t& data_size)
 {
   unsigned l_uiDecodedSize = 0;
+  data_size = 0;
+  if (payload == nullptr || data == nullptr || payload_size < 2) return;
   char H263PayloadOffset = 0;
   char skipByte = 0;
   int bit=0;
   int size=0;
   bool Insert0000 = false;
   unsigned temp = 0;
-
-  data_size = 0;
 
   bitstream bitstream(payload, payload_size);
 
@@ -116,10 +116,14 @@ void CH263Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* d
        H263PayloadOffset += ( char )PLEN;
     }
   }
-  const uint8_t *pData = payload + H263PayloadOffset+skipByte;
+  if (H263PayloadOffset < 0) H263PayloadOffset = 0;
+  const size_t offset = static_cast<size_t>(H263PayloadOffset) + static_cast<size_t>(skipByte < 0 ? 0 : skipByte);
+  if (offset >= payload_size) return;
+  const uint8_t *pData = payload + offset;
+  const size_t remain = payload_size - offset;
   //is it a Picture Start Code (PSC)?
-  if ((!Insert0000 && ((pData[0] == 0x00) && (pData[1] == 0x00) && ((pData[2] & 0xFC) == 0x80))) ||
-     ( Insert0000 && ((pData[0] & 0xFC) == 0x80)))
+  if (remain >= 3 && ((!Insert0000 && ((pData[0] == 0x00) && (pData[1] == 0x00) && ((pData[2] & 0xFC) == 0x80))) ||
+     ( Insert0000 && ((pData[0] & 0xFC) == 0x80))))
   {
     uint8_t temporal_reference;
     uint8_t PTYPE_bit1;
@@ -180,13 +184,15 @@ void CH263Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* d
   }
 #else
   if (!Insert0000) {
-    memcpy(data, pData, payload_size-H263PayloadOffset-skipByte);
-    l_uiDecodedSize = payload_size-H263PayloadOffset-skipByte;
+    if (remain == 0) return;
+    memcpy(data, pData, remain);
+    l_uiDecodedSize = static_cast<unsigned>(remain);
   } else {
+    if (remain + 2 > 100000) return;
     data[0] = 0x00;
     data[1] = 0x00;
-    memcpy(&data[2], pData, payload_size-H263PayloadOffset-skipByte);
-    l_uiDecodedSize = payload_size-H263PayloadOffset-skipByte+2;
+    memcpy(&data[2], pData, remain);
+    l_uiDecodedSize = static_cast<unsigned>(remain + 2);
   }
 #endif
   data_size = l_uiDecodedSize;

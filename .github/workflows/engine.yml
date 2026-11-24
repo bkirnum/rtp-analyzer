@@ -31,6 +31,7 @@ jobs:
           python3 tests/check_synthetic_rtp.py build/rtp_detect
           python3 tests/check_sdp_parse.py build/rtp_detect
           python3 tests/check_process.py build/rtp_process tests/data/linphone_small.pcap
+          python3 tests/check_process_robust.py build/rtp_process
 
   wasm:
     name: WebAssembly

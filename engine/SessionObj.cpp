@@ -1,6 +1,7 @@
 #include <arpa/inet.h>
 #include <cstdlib>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -341,6 +342,16 @@ media_stream::media_stream(std::shared_ptr<packet> packet, std::map<std::string,
        if (map_media_type_payload_type_options_[media_type_][payload_type_].count("stereo")) channels_ = 1 + stoi(map_media_type_payload_type_options_[media_type_][payload_type_]["stereo"]);
     } else {
        if (map_media_type_payload_type_options_[media_type_][payload_type_].count("sample_rate")) sample_rate_ = stoi(map_media_type_payload_type_options_[media_type_][payload_type_]["sample_rate"]);
+       else {
+          const auto slash = codec.rfind('/');
+          if (slash != std::string::npos && slash + 1 < codec.size()) {
+             try {
+                const int rate = stoi(codec.substr(slash + 1));
+                if (rate > 0) sample_rate_ = rate;
+             } catch (...) {
+             }
+          }
+       }
        if (map_media_type_payload_type_options_[media_type_][payload_type_].count("channels")) channels_ = stoi(map_media_type_payload_type_options_[media_type_][payload_type_]["channels"]);
     }
   }
@@ -717,8 +728,11 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
     else if (std::string::npos != codec.find("AMR")) {
       if (NULL == media_extractor_audio_) media_extractor_audio_ = new CGSMAMRObj(packet, codec, map_media_type_payload_type_options_[media_type_][payload_type]);
     }
-    else if (std::string::npos != codec.find("EVRC")) {
-      if (NULL == media_extractor_audio_) media_extractor_audio_ = new CEVRCObj(packet, codec, map_media_type_payload_type_options_[media_type_][payload_type]);
+    else if (codec.rfind("CN/", 0) == 0) {
+      is_comfort_noise = true;
+    }
+    else if (std::string::npos != codec.find("EVRC") || std::string::npos != codec.find("EVS")) {
+      // No extractor. Stats, CSV, and the raw payload are still written.
     }
     else if (std::string::npos != codec.find("opus")) {
       if (NULL == media_extractor_audio_) media_extractor_audio_ = new COpusObj(packet, codec, map_media_type_payload_type_options_[media_type_][payload_type]);
@@ -774,7 +788,7 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
         filename_csv_ = output_path_.string() + filename_base_ + "." + codec.substr(0, codec.find_first_of("/")) + "-" + std::to_string((unsigned)sample_rate_) + "-" + std::to_string((unsigned)channels_) + ".csv";
 
         file_csv_ = std::ofstream(filename_csv_.c_str(), std::ofstream::out | std::ofstream::trunc);
-        if (file_csv_.is_open() && (NULL != media_extractor_audio_)) {
+        if (file_csv_.is_open()) {
            file_csv_ << GetStatisticsHeader();
            file_csv_ << ", RFC2833 Event, RFC2833 End of Event, RFC2833 Duration, RFC2833 Event Volume, Comfort Noise Level, Abs Mean\n";
            file_csv_.flush();
@@ -969,7 +983,7 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
          rfc2833_.level = 0;
          rfc2833_.duration = 0;
       }
-      if (!is_tone_event && !is_comfort_noise)
+      if (!is_tone_event && !is_comfort_noise && media_extractor_audio_ != nullptr)
       {
          const uint8_t* payload = packet->realtime_transport_protocol()->payload();
          int payload_size = packet->realtime_transport_protocol()->payload_size();
@@ -995,7 +1009,10 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
       //Add to silence processing?
       if (is_comfort_noise)
       {
-         ComfortNoisePayload.Level = -((int)COMFORT_NOISE_LEVEL(packet->realtime_transport_protocol()->payload()));
+         const uint8_t* noise = packet->realtime_transport_protocol()->payload();
+         if (noise != nullptr && packet->realtime_transport_protocol()->payload_size() > 0) {
+            ComfortNoisePayload.Level = -((int)COMFORT_NOISE_LEVEL(noise));
+         }
       }
       else
       {
@@ -1021,8 +1038,25 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
          file_csv_.flush();
       }
   }
+  if (!global_options_.disable_media_generation && !is_encrypted_ &&
+      (std::string::npos != codec.find("EVS") || std::string::npos != codec.find("EVRC"))) {
+    const uint8_t* raw = packet->realtime_transport_protocol()->payload();
+    const int raw_size = packet->realtime_transport_protocol()->payload_size();
+    if (raw != nullptr && raw_size > 0) {
+      if (filename_bytes_.empty()) {
+        const auto slash = codec.find('/');
+        const std::string label = slash == std::string::npos ? codec : codec.substr(0, slash);
+        filename_bytes_ = filename_base_ + "." + label + "-" + std::to_string(static_cast<unsigned>(sample_rate_)) + "-" + std::to_string(static_cast<unsigned>(channels_)) + ".rtp-payload";
+        file_bytes_ = std::ofstream((output_path_.string() + filename_bytes_).c_str(), std::ofstream::out | std::ofstream::binary | std::ofstream::trunc);
+      }
+      if (file_bytes_.is_open()) {
+        file_bytes_.write(reinterpret_cast<const char*>(raw), raw_size);
+        file_bytes_.flush();
+      }
+    }
+  }
   if (!global_options_.disable_media_generation && !is_encrypted_) {
-    if (!is_tone_event && !is_comfort_noise) {
+    if (!is_tone_event && !is_comfort_noise && media_extractor_audio_ != nullptr) {
       unsigned offset = 0;
       if ((NULL != container_audio_)  && (!global_options_.disable_media_generation) && (rtp_time_normalized_ > 0)) {
 #if 0
@@ -1147,9 +1181,9 @@ void media_stream::ProcessVideo(std::shared_ptr<packet> packet) {
     //         media_buffer.resize(65535);
     if (!global_options_.disable_media_generation && !is_encrypted_)
     {
-      if (packet->realtime_transport_protocol()->payload_size() > 0)
+      if (media_extractor_video_ != nullptr && packet->realtime_transport_protocol()->payload_size() > 0)
       {
-        size_t data_size;
+        size_t data_size = 0;
         media_extractor_video_->get_media(packet->realtime_transport_protocol()->payload(), packet->realtime_transport_protocol()->payload_size(), nullptr /*&media_buffer[0]*/, data_size);
       }
       else
@@ -1221,7 +1255,7 @@ void media_stream::ProcessVideo(std::shared_ptr<packet> packet) {
       file_csv_.flush();
     }
   }
-  if (!global_options_.disable_media_generation && !is_encrypted_ && (NULL != (NULL != media_extractor_video_)))
+  if (!global_options_.disable_media_generation && !is_encrypted_ && media_extractor_video_ != nullptr)
   {
     if (global_options_.enable_packet_arrays && !media_extractor_video_->packet_bytes().empty())
     {
@@ -1254,6 +1288,14 @@ void media_stream::ProcessVideo(std::shared_ptr<packet> packet) {
       marker_prev_dejittered_ = packet_dejittered->realtime_transport_protocol()->marker();
       samples_prev_dejittered_ = data_size_dejittered;
 #else
+      if (data_size_ == 0 && codec.find("H263") != std::string::npos &&
+          packet_dejittered->realtime_transport_protocol()->payload_size() > 0) {
+        const size_t raw_size = packet_dejittered->realtime_transport_protocol()->payload_size();
+        if (raw_size <= sizeof(media_buffer_)) {
+          std::memcpy(media_buffer_, packet_dejittered->realtime_transport_protocol()->payload(), raw_size);
+          data_size_ = raw_size;
+        }
+      }
       if (data_size_ > 0)
       {
         container_video_->WriteData(&media_buffer_[0], data_size_, marker_prev_dejittered_);

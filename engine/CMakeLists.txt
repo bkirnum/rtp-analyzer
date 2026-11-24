@@ -118,3 +118,8 @@ add_test(
           "$<TARGET_FILE:rtp_process>"
           "${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/linphone_small.pcap"
 )
+add_test(
+  NAME process_robust
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_process_robust.py"
+          "$<TARGET_FILE:rtp_process>"
+)
