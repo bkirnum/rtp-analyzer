@@ -7,7 +7,8 @@
 #include <vector>
 
 // Stats for the streams named by the selection API. CSV rows follow
-// media_stream::GetStatistics. G.711 linear PCM uses the same tables as
+// media_stream::GetStatistics, including Opus TOC columns when that stream's
+// payload is in the clear. G.711 linear PCM uses the same tables as
 // CG711Obj. Audio streams also produce a WAV: G.711 from those tables, other
 // audio from the slim LGPL FFmpeg build linked into the WebAssembly module.
 

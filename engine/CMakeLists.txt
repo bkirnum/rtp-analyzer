@@ -128,3 +128,8 @@ add_test(
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_opus_stereo.py"
           "$<TARGET_FILE:rtp_process>"
 )
+add_test(
+  NAME opus_toc_csv
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_opus_csv.py"
+          "$<TARGET_FILE:rtp_process>"
+)

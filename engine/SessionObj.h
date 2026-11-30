@@ -119,6 +119,9 @@ public:
   void       Process(std::shared_ptr<packet> packet, double network_time, std::string& capture_time);
   void       ProcessAudio(std::shared_ptr<packet> packet);
   void       ProcessVideo(std::shared_ptr<packet> packet);
+  // SDP encryption is known after the stream object is constructed. The CSV
+  // header is written on the first packet, so the flag has to be updated first.
+  void       set_encrypted(bool encrypted) { is_encrypted_ = encrypted; }
 
   std::string     GetStatisticsHeader();
   std::string     GetStatistics(std::shared_ptr<packet> packet);
@@ -262,6 +265,7 @@ private:
 
   bool enable_media_generation_ = true;  //In case media is encrypted, etc.
   bool is_encrypted_ = false;
+  bool opus_toc_columns_ = false;
 #if 0
 protected:
   std::vector<uint8_t> media_buffer_;
@@ -363,6 +367,8 @@ public:
   bool port_encrypted(const std::string& port) {
     return (map_port_encrypted_.count(port) ? map_port_encrypted_[port] : false);
   }
+  // Copy SDP RTP/SAVP results onto this session and onto streams already created.
+  void apply_port_encryption(const std::map<std::string, bool>& ports);
 private:
   std::map<std::string, bool> map_port_encrypted_;
 

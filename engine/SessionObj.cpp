@@ -12,6 +12,7 @@
 #include "ContainerIVF.h"
 #include "ContainerWAV.h"
 #include "SessionObj.h"
+#include "opus_toc.hpp"
 
 std::map<std::string, std::string> global_map_payload_type_codec::map_;
 
@@ -789,8 +790,10 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
         filename_csv_ = output_path_.string() + filename_base_ + "." + codec.substr(0, codec.find_first_of("/")) + "-" + std::to_string((unsigned)sample_rate_) + "-" + std::to_string((unsigned)channels_) + ".csv";
 
         file_csv_ = std::ofstream(filename_csv_.c_str(), std::ofstream::out | std::ofstream::trunc);
+        opus_toc_columns_ = opus_toc_csv_enabled(codec, is_encrypted_);
         if (file_csv_.is_open()) {
            file_csv_ << GetStatisticsHeader();
+           if (opus_toc_columns_) file_csv_ << kOpusTocCsvHeader;
            file_csv_ << ", RFC2833 Event, RFC2833 End of Event, RFC2833 Duration, RFC2833 Event Volume, Comfort Noise Level, Abs Mean\n";
            file_csv_.flush();
         }
@@ -1024,6 +1027,15 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
    {
      std::ostringstream oss_cvs_stats;
       oss_cvs_stats << GetStatistics(packet);
+      if (opus_toc_columns_) {
+         if (std::string::npos != codec.find("opus")) {
+            const uint8_t* opus_payload = packet->realtime_transport_protocol()->payload();
+            const int opus_size = packet->realtime_transport_protocol()->payload_size();
+            oss_cvs_stats << opus_toc_csv_fields(opus_payload, opus_size);
+         } else {
+            oss_cvs_stats << kOpusTocCsvEmpty;
+         }
+      }
       if (!oss_rfc2833_event_info.str().empty()) {
          oss_cvs_stats
             << "\"" << oss_rfc2833_event_info.str() << "\"" 
@@ -1453,6 +1465,14 @@ session::~session()
    media_streams_.clear();
    //media_streams_.erase(media_streams_.begin(), media_streams_.end());
    count_--;
+}
+
+void session::apply_port_encryption(const std::map<std::string, bool>& ports) {
+   for (const auto& entry : ports) map_port_encrypted_[entry.first] = entry.second;
+   for (media_stream* stream : media_streams_) {
+      if (stream == nullptr) continue;
+      stream->set_encrypted(port_encrypted(stream->port_dst()));
+   }
 }
 
 void session::insert(class std::shared_ptr<packet> packet, double network_time, std::string& capture_time)
