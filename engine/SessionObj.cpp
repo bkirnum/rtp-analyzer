@@ -339,7 +339,8 @@ media_stream::media_stream(std::shared_ptr<packet> packet, std::map<std::string,
     if (std::string::npos != codec.find("opus")) {
        sample_rate_ = 48000;
        if (map_media_type_payload_type_options_[media_type_][payload_type_].count("maxplaybackrate")) sample_rate_ = stoi(map_media_type_payload_type_options_[media_type_][payload_type_]["maxplaybackrate"]);
-       if (map_media_type_payload_type_options_[media_type_][payload_type_].count("stereo")) channels_ = 1 + stoi(map_media_type_payload_type_options_[media_type_][payload_type_]["stereo"]);
+       // Decoded PCM is downmixed to mono, including opus/48000/2.
+       channels_ = 1;
     } else {
        if (map_media_type_payload_type_options_[media_type_][payload_type_].count("sample_rate")) sample_rate_ = stoi(map_media_type_payload_type_options_[media_type_][payload_type_]["sample_rate"]);
        else {

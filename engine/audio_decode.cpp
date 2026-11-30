@@ -76,7 +76,9 @@ struct Spec {
 
 bool spec_for(const std::string& codec, Spec& spec) {
   if (codec == "opus/48000") {
-    spec = {"opus", 48000, 0, 0, false};
+    // Ask for one channel. Otherwise the decoder emits stereo and a mono
+    // WAV header plays the clip at twice its real duration.
+    spec = {"opus", 48000, 1, 0, false};
     return true;
   }
   if (codec == "G722/8000") {
