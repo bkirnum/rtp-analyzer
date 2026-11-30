@@ -174,7 +174,7 @@ function renderResults(documentResult) {
   resultsEl.replaceChildren();
   const note = document.createElement("p");
   note.className = "note";
-  note.textContent = "Audio streams decode to WAV. G.711 uses the built-in tables and matches native rtp_process. Other audio uses the LGPL FFmpeg build. Video stays a stats and payload download.";
+  note.textContent = "Each stream has charts of the same per-packet columns as its CSV. Audio streams also decode to WAV. G.711 uses the built-in tables and matches native rtp_process. Other audio uses the LGPL FFmpeg build. Video stays a chart, a CSV, and a payload download.";
   resultsEl.appendChild(note);
   (documentResult.streams || []).forEach((stream) => {
     const card = document.createElement("article");
@@ -244,6 +244,7 @@ function renderResults(documentResult) {
     });
     downloads.appendChild(payload);
     card.append(title, key, status, list);
+    if (globalThis.RtpCharts) RtpCharts.mount(card, stream);
     if (player) card.appendChild(player);
     card.appendChild(downloads);
     resultsEl.appendChild(card);
