@@ -34,6 +34,7 @@ jobs:
           python3 tests/check_process_robust.py build/rtp_process
           python3 tests/check_opus_stereo.py build/rtp_process
           python3 tests/check_opus_csv.py build/rtp_process
+          python3 tests/check_chart_csv.py build/rtp_process
 
   wasm:
     name: WebAssembly
@@ -74,3 +75,7 @@ jobs:
         run: python3 tests/check_wasm_opus.py web/rtp_detect.js
       - name: Opus TOC columns match native
         run: python3 tests/check_opus_csv.py build/rtp_process web/rtp_detect.js
+      - name: Charts from synthetic streams
+        run: |
+          python3 tests/check_chart_csv.py build/rtp_process
+          python3 tests/check_chart_wasm.py web/rtp_detect.js

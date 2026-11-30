@@ -1,0 +1,649 @@
+// Canvas charts for the static page. No runtime dependencies.
+//
+// mountChart(host, model) draws model.plots, or model.modes[].plots when a
+// chart has more than one view. A plot is:
+//   { xLabel, yLabel, series: [{ name, color, kind, dash, points }], guides }
+// kind is "line" (default), "markers", or "stems". guides are
+// { type: "identity" } (y = x) or { type: "horizontal", y }.
+// Points are { x, y, note }. Wheel zooms, drag pans, double-click resets.
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.RtpChart = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  function padDomain(min, max) {
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, 1];
+    if (min === max) {
+      const pad = Math.abs(min) > 1 ? Math.abs(min) * 0.08 : 0.5;
+      return [min - pad, max + pad];
+    }
+    const pad = (max - min) * 0.06;
+    return [min - pad, max + pad];
+  }
+
+  function niceStep(span, count) {
+    if (!(span > 0) || !(count > 0)) return 1;
+    const raw = span / count;
+    const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+    const fraction = raw / pow;
+    const nice = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 5 ? 5 : 10;
+    return nice * pow;
+  }
+
+  function zoomRange(min, max, anchor, factor) {
+    const span = max - min;
+    if (!(span > 0) || !(factor > 0) || !Number.isFinite(anchor)) return [min, max];
+    const next = Math.max(span * factor, 1e-9);
+    const ratio = (anchor - min) / span;
+    const start = anchor - next * ratio;
+    return [start, start + next];
+  }
+
+  function nearestIndex(points, x) {
+    if (!points || !points.length) return -1;
+    let lo = 0;
+    let hi = points.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (points[mid].x < x) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0 && Math.abs(points[lo - 1].x - x) <= Math.abs(points[lo].x - x)) return lo - 1;
+    return lo;
+  }
+
+  function ticks(min, max, count) {
+    const step = niceStep(max - min, count);
+    if (!(step > 0)) return [min];
+    const start = Math.ceil((min - step * 1e-8) / step) * step;
+    const out = [];
+    for (let i = 0; i < 16; i++) {
+      const value = start + i * step;
+      if (value > max + step * 1e-6) break;
+      if (value >= min - step * 1e-6) out.push(value);
+    }
+    return out.length ? out : [min, max];
+  }
+
+  function formatTick(value) {
+    if (!Number.isFinite(value)) return "";
+    const abs = Math.abs(value);
+    if (abs !== 0 && (abs < 0.001 || abs >= 10000)) return value.toExponential(0);
+    if (abs >= 100) return String(Math.round(value));
+    if (abs >= 10) return value.toFixed(1);
+    if (abs >= 1) return value.toFixed(2);
+    return value.toFixed(3);
+  }
+
+  function formatReadout(value) {
+    if (!Number.isFinite(value)) return "";
+    const abs = Math.abs(value);
+    if (abs !== 0 && abs < 0.0001) return value.toExponential(2);
+    if (abs >= 100) return value.toFixed(2);
+    return value.toFixed(3);
+  }
+
+  function extent(points, pick) {
+    let min = Infinity;
+    let max = -Infinity;
+    for (let i = 0; i < points.length; i++) {
+      const value = pick(points[i]);
+      if (!Number.isFinite(value)) continue;
+      if (value < min) min = value;
+      if (value > max) max = value;
+    }
+    return [min, max];
+  }
+
+  function mountChart(host, model) {
+    host.replaceChildren();
+    const card = document.createElement("div");
+    card.className = "chart-card";
+    const toolbar = document.createElement("div");
+    toolbar.className = "chart-toolbar";
+    const summary = document.createElement("p");
+    summary.className = "chart-summary";
+    summary.textContent = (model && model.summary) || "";
+    const reset = document.createElement("button");
+    reset.type = "button";
+    reset.className = "chart-reset";
+    reset.textContent = "Reset view";
+    toolbar.append(summary, reset);
+
+    const modeBar = document.createElement("div");
+    modeBar.className = "chart-modes";
+    const modes = (model && model.modes) || [];
+    let modeIndex = 0;
+    if (model && model.initialMode) {
+      const found = modes.findIndex((mode) => mode.id === model.initialMode);
+      if (found >= 0) modeIndex = found;
+    }
+    modes.forEach((mode, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.mode = mode.id;
+      button.textContent = mode.label || mode.id;
+      button.addEventListener("click", () => {
+        modeIndex = index;
+        view = null;
+        draw();
+      });
+      modeBar.appendChild(button);
+    });
+
+    const stage = document.createElement("div");
+    stage.className = "chart-stage";
+    const canvas = document.createElement("canvas");
+    const hover = document.createElement("div");
+    hover.className = "chart-hover";
+    hover.hidden = true;
+    stage.append(canvas, hover);
+
+    const legend = document.createElement("ul");
+    legend.className = "chart-legend";
+    const caption = document.createElement("p");
+    caption.className = "chart-caption";
+    caption.textContent = (model && model.caption) || "";
+
+    card.append(toolbar, modeBar, stage, legend, caption);
+    host.appendChild(card);
+
+    const ctx = canvas.getContext("2d");
+    let view = null;
+    let layout = [];
+    let drag = null;
+    let disposed = false;
+
+    function activePlots() {
+      if (modes.length) return modes[modeIndex].plots || [];
+      return (model && model.plots) || [];
+    }
+
+    function syncModeButtons() {
+      modeBar.hidden = modes.length < 2;
+      Array.from(modeBar.children).forEach((button, index) => {
+        button.setAttribute("aria-pressed", index === modeIndex ? "true" : "false");
+      });
+    }
+
+    function domains(plots) {
+      let xMin = Infinity;
+      let xMax = -Infinity;
+      plots.forEach((plot) => {
+        (plot.series || []).forEach((series) => {
+          const span = extent(series.points || [], (point) => point.x);
+          if (span[0] < xMin) xMin = span[0];
+          if (span[1] > xMax) xMax = span[1];
+        });
+      });
+      const xDomain = padDomain(xMin, xMax);
+      const yDomains = plots.map((plot) => {
+        let yMin = Infinity;
+        let yMax = -Infinity;
+        (plot.series || []).forEach((series) => {
+          const span = extent(series.points || [], (point) => point.y);
+          if (span[0] < yMin) yMin = span[0];
+          if (span[1] > yMax) yMax = span[1];
+        });
+        (plot.guides || []).forEach((guide) => {
+          if (guide.type === "horizontal" && Number.isFinite(guide.y)) {
+            yMin = Math.min(yMin, guide.y);
+            yMax = Math.max(yMax, guide.y);
+          }
+          if (guide.type === "identity" && Number.isFinite(xDomain[0])) {
+            const lineMin = Math.min(xDomain[0], xDomain[1]);
+            const lineMax = Math.max(xDomain[0], xDomain[1]);
+            const dataSpan = Number.isFinite(yMin) ? yMax - yMin : 0;
+            const expanded = Math.max(yMax, lineMax) - Math.min(yMin, lineMin);
+            if (!Number.isFinite(yMin) || expanded <= Math.max(dataSpan, 1e-9) * 1.4) {
+              yMin = Math.min(yMin, lineMin);
+              yMax = Math.max(yMax, lineMax);
+            }
+          }
+        });
+        return padDomain(yMin, yMax);
+      });
+      return { x: xDomain, y: yDomains };
+    }
+
+    function ensureView(plots) {
+      if (view && view.y.length === plots.length) return;
+      const domain = domains(plots);
+      view = { x0: domain.x[0], x1: domain.x[1], y: domain.y.map((item) => ({ y0: item[0], y1: item[1] })) };
+    }
+
+    function resize(plots) {
+      const dpr = window.devicePixelRatio || 1;
+      const width = Math.max(280, stage.clientWidth || host.clientWidth || 640);
+      const height = plots.length > 1 ? 560 : 380;
+      stage.style.height = height + "px";
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      canvas.style.width = width + "px";
+      canvas.style.height = height + "px";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { width: width, height: height };
+    }
+
+    function buildLayout(plots, size) {
+      const left = 76;
+      const right = 18;
+      const gap = 16;
+      const header = 8;
+      const footer = 8;
+      const axis = 46;
+      const usable = size.height - header - footer - gap * Math.max(plots.length - 1, 0);
+      const slot = usable / Math.max(plots.length, 1);
+      layout = plots.map((plot, index) => {
+        const top = header + index * (slot + gap);
+        return {
+          plot: plot,
+          left: left,
+          right: size.width - right,
+          top: top,
+          bottom: top + slot - axis,
+          y: view.y[index],
+        };
+      });
+    }
+
+    function xToPx(box, x) {
+      const span = view.x1 - view.x0 || 1;
+      return box.left + ((x - view.x0) / span) * (box.right - box.left);
+    }
+
+    function yToPx(box, y) {
+      const span = box.y.y1 - box.y.y0 || 1;
+      return box.bottom - ((y - box.y.y0) / span) * (box.bottom - box.top);
+    }
+
+    function pxToX(box, px) {
+      const span = view.x1 - view.x0 || 1;
+      return view.x0 + ((px - box.left) / (box.right - box.left)) * span;
+    }
+
+    function pxToY(box, py) {
+      const span = box.y.y1 - box.y.y0 || 1;
+      return box.y.y0 + ((box.bottom - py) / (box.bottom - box.top)) * span;
+    }
+
+    function drawGuide(box, guide) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(box.left, box.top, box.right - box.left, box.bottom - box.top);
+      ctx.clip();
+      ctx.strokeStyle = "#667085";
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      if (guide.type === "identity") {
+        ctx.moveTo(xToPx(box, view.x0), yToPx(box, view.x0));
+        ctx.lineTo(xToPx(box, view.x1), yToPx(box, view.x1));
+      } else if (guide.type === "horizontal") {
+        const y = yToPx(box, guide.y);
+        ctx.moveTo(box.left, y);
+        ctx.lineTo(box.right, y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawSeries(box, series) {
+      const points = series.points || [];
+      if (!points.length) return;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(box.left, box.top, box.right - box.left, box.bottom - box.top);
+      ctx.clip();
+      ctx.strokeStyle = series.color || "#1f4b99";
+      ctx.fillStyle = series.color || "#1f4b99";
+      ctx.lineWidth = series.kind === "line" || !series.kind ? 1.75 : 1.25;
+      ctx.setLineDash(series.dash || []);
+      if (!series.kind || series.kind === "line") {
+        ctx.beginPath();
+        let started = false;
+        points.forEach((point) => {
+          if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+          const x = xToPx(box, point.x);
+          const y = yToPx(box, point.y);
+          if (!started) {
+            ctx.moveTo(x, y);
+            started = true;
+          } else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      } else {
+        points.forEach((point) => {
+          if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+          const x = xToPx(box, point.x);
+          const y = yToPx(box, point.y);
+          if (series.kind === "stems") {
+            ctx.beginPath();
+            ctx.moveTo(x, yToPx(box, 0));
+            ctx.lineTo(x, y);
+            ctx.stroke();
+          }
+          ctx.beginPath();
+          ctx.arc(x, y, series.kind === "stems" ? 3.2 : 3.6, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+      ctx.restore();
+    }
+
+    function drawGrid(box) {
+      ctx.save();
+      ctx.lineWidth = 1;
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "#ece8e1";
+      ctx.beginPath();
+      ticks(box.y.y0, box.y.y1, 4).forEach((tick) => {
+        const y = yToPx(box, tick);
+        if (y < box.top - 1 || y > box.bottom + 1) return;
+        ctx.moveTo(box.left, y);
+        ctx.lineTo(box.right, y);
+      });
+      ticks(view.x0, view.x1, 6).forEach((tick) => {
+        const x = xToPx(box, tick);
+        if (x < box.left - 1 || x > box.right + 1) return;
+        ctx.moveTo(x, box.top);
+        ctx.lineTo(x, box.bottom);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawAxes(box, plot, last) {
+      ctx.save();
+      ctx.strokeStyle = "#c9c3b8";
+      ctx.fillStyle = "#444";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([]);
+      ctx.font = "12px sans-serif";
+      ctx.beginPath();
+      ctx.moveTo(box.left, box.top);
+      ctx.lineTo(box.left, box.bottom);
+      ctx.lineTo(box.right, box.bottom);
+      ctx.stroke();
+
+      const yTicks = ticks(box.y.y0, box.y.y1, 4);
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      yTicks.forEach((tick) => {
+        const y = yToPx(box, tick);
+        if (y < box.top - 1 || y > box.bottom + 1) return;
+        ctx.fillText(formatTick(tick), box.left - 8, y);
+      });
+
+      const xTicks = ticks(view.x0, view.x1, 6);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      let lastRight = -Infinity;
+      xTicks.forEach((tick) => {
+        const x = xToPx(box, tick);
+        if (x < box.left - 1 || x > box.right + 1) return;
+        const label = formatTick(tick);
+        const width = ctx.measureText(label).width;
+        if (x - width / 2 < lastRight + 8) return;
+        ctx.fillText(label, x, box.bottom + 4);
+        lastRight = x + width / 2;
+      });
+
+      if (last && plot.xLabel) {
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.fillStyle = "#333";
+        ctx.fillText(plot.xLabel, (box.left + box.right) / 2, box.bottom + 40);
+      }
+      if (plot.yLabel) {
+        ctx.save();
+        ctx.translate(14, (box.top + box.bottom) / 2);
+        ctx.rotate(-Math.PI / 2);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#333";
+        ctx.fillText(plot.yLabel, 0, 0);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    function drawLegend(plots) {
+      legend.replaceChildren();
+      const seen = new Set();
+      plots.forEach((plot) => {
+        (plot.series || []).forEach((series) => {
+          if (!series.name || seen.has(series.name) || !(series.points || []).length) return;
+          seen.add(series.name);
+          const item = document.createElement("li");
+          const swatch = document.createElement("i");
+          swatch.style.background = series.color || "#1f4b99";
+          item.append(swatch, document.createTextNode(series.name));
+          legend.appendChild(item);
+        });
+        (plot.guides || []).forEach((guide) => {
+          const name = guide.label || (guide.type === "identity" ? "y = x" : "");
+          if (!name || seen.has(name)) return;
+          seen.add(name);
+          const item = document.createElement("li");
+          const swatch = document.createElement("i");
+          swatch.style.background = "#667085";
+          item.append(swatch, document.createTextNode(name));
+          legend.appendChild(item);
+        });
+      });
+    }
+
+    function draw() {
+      if (disposed) return;
+      const plots = activePlots();
+      syncModeButtons();
+      const size = resize(plots);
+      ensureView(plots);
+      buildLayout(plots, size);
+      ctx.clearRect(0, 0, size.width, size.height);
+      ctx.fillStyle = "#fffcf8";
+      layout.forEach((box) => {
+        ctx.fillRect(box.left, box.top, box.right - box.left, box.bottom - box.top);
+      });
+      if (!plots.length) {
+        ctx.fillStyle = "#555";
+        ctx.font = "14px sans-serif";
+        ctx.textAlign = "left";
+        ctx.fillText("Not enough packets to chart.", 16, 28);
+        legend.replaceChildren();
+        return;
+      }
+      layout.forEach((box) => drawGrid(box));
+      layout.forEach((box, index) => {
+        (box.plot.guides || []).forEach((guide) => drawGuide(box, guide));
+        (box.plot.series || []).forEach((series) => drawSeries(box, series));
+        drawAxes(box, box.plot, index === layout.length - 1);
+      });
+      drawLegend(plots);
+      canvas.setAttribute("aria-label", summary.textContent || "Chart");
+    }
+
+    function boxAt(py) {
+      for (let i = 0; i < layout.length; i++) {
+        const box = layout[i];
+        if (py >= box.top && py <= box.bottom) return box;
+      }
+      return null;
+    }
+
+    function hideHover() {
+      hover.hidden = true;
+    }
+
+    function showHover(event) {
+      const rect = canvas.getBoundingClientRect();
+      const mouseX = event.clientX - rect.left;
+      const mouseY = event.clientY - rect.top;
+      const box = boxAt(mouseY);
+      if (!box || mouseX < box.left || mouseX > box.right) {
+        hideHover();
+        return;
+      }
+      const dataX = pxToX(box, mouseX);
+      let best = null;
+      (box.plot.series || []).forEach((series) => {
+        const points = series.points || [];
+        const index = nearestIndex(points, dataX);
+        if (index < 0) return;
+        const point = points[index];
+        const px = xToPx(box, point.x);
+        const py = yToPx(box, point.y);
+        const dx = Math.abs(px - mouseX);
+        const dy = Math.abs(py - mouseY);
+        const line = !series.kind || series.kind === "line";
+        if (line) {
+          if (dx > 28) return;
+        } else if (Math.hypot(dx, dy) > 16) return;
+        const score = line ? dx : dx * 3 + dy;
+        if (!best || score < best.score) best = { score: score, series: series, point: point, px: px, py: py };
+      });
+      if (!best) {
+        hideHover();
+        return;
+      }
+      const lines = [box.plot.xLabel + ": " + formatReadout(best.point.x)];
+      (box.plot.series || []).forEach((series) => {
+        const points = series.points || [];
+        const index = nearestIndex(points, best.point.x);
+        if (index < 0) return;
+        const point = points[index];
+        if (Math.abs(xToPx(box, point.x) - best.px) > 10) return;
+        lines.push(series.name + ": " + formatReadout(point.y));
+      });
+      if (best.point.note) lines.push(best.point.note);
+      hover.replaceChildren();
+      lines.forEach((line) => {
+        const row = document.createElement("div");
+        row.textContent = line;
+        hover.appendChild(row);
+      });
+      hover.hidden = false;
+      const hostRect = stage.getBoundingClientRect();
+      let left = event.clientX - hostRect.left + 14;
+      let top = event.clientY - hostRect.top + 14;
+      hover.style.left = left + "px";
+      hover.style.top = top + "px";
+      const bounds = stage.getBoundingClientRect();
+      const tip = hover.getBoundingClientRect();
+      if (tip.right > bounds.right - 4) hover.style.left = Math.max(4, left - tip.width - 24) + "px";
+      if (tip.bottom > bounds.bottom - 4) hover.style.top = Math.max(4, top - tip.height - 24) + "px";
+    }
+
+    function onWheel(event) {
+      if (!view) return;
+      event.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const mouseX = event.clientX - rect.left;
+      const mouseY = event.clientY - rect.top;
+      const box = boxAt(mouseY) || layout[0];
+      if (!box) return;
+      const factor = event.deltaY > 0 ? 1.15 : 1 / 1.15;
+      const anchorX = pxToX(box, Math.min(box.right, Math.max(box.left, mouseX)));
+      const nextX = zoomRange(view.x0, view.x1, anchorX, factor);
+      view.x0 = nextX[0];
+      view.x1 = nextX[1];
+      const anchorY = pxToY(box, Math.min(box.bottom, Math.max(box.top, mouseY)));
+      const nextY = zoomRange(box.y.y0, box.y.y1, anchorY, factor);
+      box.y.y0 = nextY[0];
+      box.y.y1 = nextY[1];
+      draw();
+      showHover(event);
+    }
+
+    function onPointerDown(event) {
+      if (event.button !== undefined && event.button !== 0) return;
+      const rect = canvas.getBoundingClientRect();
+      drag = {
+        x: event.clientX - rect.left,
+        y: event.clientY - rect.top,
+        x0: view.x0,
+        x1: view.x1,
+        y: view.y.map((item) => ({ y0: item.y0, y1: item.y1 })),
+      };
+      if (canvas.setPointerCapture) canvas.setPointerCapture(event.pointerId);
+    }
+
+    function onPointerMove(event) {
+      if (!drag) {
+        showHover(event);
+        return;
+      }
+      const rect = canvas.getBoundingClientRect();
+      const mouseX = event.clientX - rect.left;
+      const mouseY = event.clientY - rect.top;
+      const box = layout[0];
+      if (!box) return;
+      const dx = mouseX - drag.x;
+      const dy = mouseY - drag.y;
+      const xSpan = drag.x1 - drag.x0;
+      const width = box.right - box.left || 1;
+      const shiftX = (-dx / width) * xSpan;
+      view.x0 = drag.x0 + shiftX;
+      view.x1 = drag.x1 + shiftX;
+      view.y.forEach((item, index) => {
+        const origin = drag.y[index];
+        const plotBox = layout[index];
+        const height = plotBox.bottom - plotBox.top || 1;
+        const ySpan = origin.y1 - origin.y0;
+        const shiftY = (dy / height) * ySpan;
+        item.y0 = origin.y0 + shiftY;
+        item.y1 = origin.y1 + shiftY;
+      });
+      draw();
+    }
+
+    function onPointerUp() {
+      drag = null;
+    }
+
+    function onLeave() {
+      if (!drag) hideHover();
+    }
+
+    function resetView() {
+      view = null;
+      draw();
+    }
+
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointerup", onPointerUp);
+    canvas.addEventListener("pointercancel", onPointerUp);
+    canvas.addEventListener("pointerleave", onLeave);
+    canvas.addEventListener("dblclick", resetView);
+    reset.addEventListener("click", resetView);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(() => draw()) : null;
+    if (observer) observer.observe(stage);
+    draw();
+
+    return {
+      destroy() {
+        disposed = true;
+        canvas.removeEventListener("wheel", onWheel);
+        canvas.removeEventListener("pointerdown", onPointerDown);
+        canvas.removeEventListener("pointermove", onPointerMove);
+        canvas.removeEventListener("pointerup", onPointerUp);
+        canvas.removeEventListener("pointercancel", onPointerUp);
+        canvas.removeEventListener("pointerleave", onLeave);
+        canvas.removeEventListener("dblclick", resetView);
+        reset.removeEventListener("click", resetView);
+        if (observer) observer.disconnect();
+      },
+    };
+  }
+
+  return {
+    mountChart: mountChart,
+    padDomain: padDomain,
+    niceStep: niceStep,
+    zoomRange: zoomRange,
+    nearestIndex: nearestIndex,
+  };
+});
