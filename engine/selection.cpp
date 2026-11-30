@@ -1,4 +1,5 @@
 #include "process.hpp"
+#include "rtpmap.hpp"
 
 #include <cctype>
 
@@ -111,13 +112,7 @@ bool expect_char(const std::string& text, size_t& i, char expected, std::string&
 }
 
 int clock_from_name(const std::string& codec) {
-  const auto slash = codec.rfind('/');
-  if (slash == std::string::npos || slash + 1 >= codec.size()) return 0;
-  try {
-    return std::stoi(codec.substr(slash + 1));
-  } catch (...) {
-    return 0;
-  }
+  return rtpmap_clock_rate(codec);
 }
 
 }  // namespace
@@ -173,9 +168,9 @@ bool split_process_codec(const std::string& text, std::string& codec, int& chann
 
 std::map<std::string, std::string> process_codec_options(const std::string& codec, int channels) {
   std::map<std::string, std::string> options;
-  const auto slash = codec.find('/');
-  if (slash != std::string::npos && slash + 1 < codec.size()) {
-    const std::string rate = codec.substr(slash + 1);
+  RtpmapEncoding parsed;
+  if (parse_rtpmap_encoding(codec, parsed) && parsed.clock_rate > 0) {
+    const std::string rate = std::to_string(parsed.clock_rate);
     options["sample_rate"] = rate;
     options["maxplaybackrate"] = rate;
   }
@@ -209,10 +204,8 @@ void process_stream_rate(const std::string& codec, const std::map<std::string, s
       if (options.count("maxplaybackrate")) sample_rate = std::stoi(options.at("maxplaybackrate"));
       if (options.count("stereo")) channels = 1 + std::stoi(options.at("stereo"));
     } else {
-      const auto slash = codec.rfind('/');
-      if (slash != std::string::npos && slash + 1 < codec.size()) {
-        sample_rate = std::stoi(codec.substr(slash + 1));
-      }
+      const int clock = rtpmap_clock_rate(codec);
+      if (clock > 0) sample_rate = clock;
       if (options.count("sample_rate")) sample_rate = std::stoi(options.at("sample_rate"));
       if (options.count("channels")) channels = std::stoi(options.at("channels"));
     }

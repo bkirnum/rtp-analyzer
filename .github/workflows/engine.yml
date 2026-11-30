@@ -35,6 +35,7 @@ jobs:
           python3 tests/check_opus_stereo.py build/rtp_process
           python3 tests/check_opus_csv.py build/rtp_process
           python3 tests/check_chart_csv.py build/rtp_process
+          python3 tests/check_clock_rate.py build/rtp_detect build/stream_json
 
   wasm:
     name: WebAssembly
@@ -64,7 +65,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake pkg-config g++ ffmpeg libpcap-dev libavcodec-dev libavutil-dev libswresample-dev
-          cmake -S engine -B build && cmake --build build --parallel --target rtp_detect --target rtp_process
+          cmake -S engine -B build && cmake --build build --parallel --target rtp_detect --target rtp_process --target stream_json
       - name: SDP parse
         run: python3 tests/check_sdp_parse.py build/rtp_detect
       - name: WASM detect matches native
@@ -78,4 +79,6 @@ jobs:
       - name: Charts from synthetic streams
         run: |
           python3 tests/check_chart_csv.py build/rtp_process
+          python3 tests/check_clock_rate.py build/rtp_detect build/stream_json web/rtp_detect.js
+          node tests/check_charts.js
           python3 tests/check_chart_wasm.py web/rtp_detect.js

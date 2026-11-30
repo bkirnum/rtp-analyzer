@@ -95,6 +95,20 @@ target_link_libraries(rtp_detect PRIVATE rtp_detect_core)
 add_executable(rtp_process "${CMAKE_CURRENT_SOURCE_DIR}/../tools/rtp_process.cpp")
 target_link_libraries(rtp_process PRIVATE rtp_analyzer)
 
+# Same JSON as the WebAssembly process export, for tests that do not run emcc.
+add_executable(stream_json
+  "${CMAKE_CURRENT_SOURCE_DIR}/../tests/stream_json_main.cpp"
+  selection.cpp
+  stream_stats.cpp
+  audio_decode.cpp
+)
+target_link_libraries(stream_json PRIVATE
+  rtp_detect_core
+  PkgConfig::AVCODEC
+  PkgConfig::AVUTIL
+  PkgConfig::SWRESAMPLE
+)
+
 enable_testing()
 add_test(
   NAME linphone_small
@@ -137,4 +151,10 @@ add_test(
   NAME chart_csv
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_chart_csv.py"
           "$<TARGET_FILE:rtp_process>"
+)
+add_test(
+  NAME clock_rate
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_clock_rate.py"
+          "$<TARGET_FILE:rtp_detect>"
+          "$<TARGET_FILE:stream_json>"
 )

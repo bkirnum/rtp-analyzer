@@ -1,4 +1,5 @@
 #include "detect.hpp"
+#include "rtpmap.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -99,13 +100,16 @@ struct NonRtpAccum {
 };
 
 int clock_rate_of(const std::string& codec) {
-  const auto slash = codec.find('/');
-  if (slash == std::string::npos || slash + 1 >= codec.size()) return 0;
-  try {
-    return std::stoi(codec.substr(slash + 1));
-  } catch (...) {
-    return 0;
-  }
+  return rtpmap_clock_rate(codec);
+}
+
+std::string parameters_for(const std::map<std::string, std::map<std::string, std::string>>& rtpmap_parameters,
+                           const std::string& port, const std::string& payload_type) {
+  const auto port_it = rtpmap_parameters.find(port);
+  if (port_it == rtpmap_parameters.end()) return {};
+  const auto pt_it = port_it->second.find(payload_type);
+  if (pt_it == port_it->second.end()) return {};
+  return pt_it->second;
 }
 
 bool is_stun(const uint8_t* payload, size_t size) {
@@ -192,7 +196,9 @@ void note_jitter(RtpAccum& acc, double arrival, uint32_t timestamp, int clock_ra
   acc.jitter_prev_ts = timestamp;
 }
 
-RtpCandidate finish_rtp(RtpAccum& acc, const std::map<std::string, std::map<std::string, std::string>>& sdp_codecs, uint64_t rtcp_packets) {
+RtpCandidate finish_rtp(RtpAccum& acc, const std::map<std::string, std::map<std::string, std::string>>& sdp_codecs,
+                        const std::map<std::string, std::map<std::string, std::string>>& rtpmap_parameters,
+                        uint64_t rtcp_packets) {
   RtpCandidate candidate;
   candidate.key = rtp_key(acc.flow, acc.ssrc);
   candidate.transport = "udp";
@@ -223,9 +229,11 @@ RtpCandidate finish_rtp(RtpAccum& acc, const std::map<std::string, std::map<std:
     info.pt = pt_number(item.first);
     info.packets = item.second;
     const auto sdp_port = sdp_codecs.find(dst_port);
+    std::string parameters;
     if (sdp_port != sdp_codecs.end() && sdp_port->second.count(item.first)) {
       info.codec = sdp_port->second.at(item.first);
       info.codec_source = "sdp";
+      parameters = parameters_for(rtpmap_parameters, dst_port, item.first);
     } else if (lookup_static_payload_codec(item.first, info.codec)) {
       info.codec_source = "static_pt";
     } else {
@@ -235,7 +243,8 @@ RtpCandidate finish_rtp(RtpAccum& acc, const std::map<std::string, std::map<std:
       best_packets = item.second;
       candidate.codec = info.codec;
       candidate.codec_source = info.codec_source;
-      candidate.clock_rate = clock_rate_of(info.codec);
+      candidate.encoding_parameters = parameters;
+      candidate.clock_rate = clock_rate_of(rtpmap_with_parameters(info.codec, parameters));
     }
     if (info.pt >= 72 && info.pt <= 76) {
       add_flag(candidate, "rtcp_reserved_pt", "payload type " + item.first + " is in the RTCP multiplexing conflict range 72-76");
@@ -344,6 +353,7 @@ struct DetectSession {
   DetectResult result;
   std::map<std::string, std::map<std::string, std::string>> sdp_codecs;
   std::map<std::string, std::map<std::string, std::map<std::string, std::string>>> sdp_options;
+  std::map<std::string, std::map<std::string, std::string>> rtpmap_parameters;
   std::map<RtpKey, RtpAccum> rtp_streams;
   std::map<FlowKey, NonRtpAccum> non_rtp;
   std::map<FlowKey, uint64_t> rtcp_by_flow;
@@ -369,7 +379,10 @@ void feed_packet(DetectSession& session, double capture_time, int link_layer_typ
 
     if (auto sip = parsed->session_initiation_protocol()) {
       result.sip_packets++;
-      if (sip->has_sdp()) sip->codec_info(session.sdp_codecs, session.sdp_options);
+      if (sip->has_sdp()) {
+        sip->codec_info(session.sdp_codecs, session.sdp_options);
+        for (const auto& port : sip->rtpmap_parameters()) session.rtpmap_parameters[port.first] = port.second;
+      }
     }
     if (parsed->realtime_transport_control_protocol()) {
       result.rtcp_packets++;
@@ -431,8 +444,9 @@ void feed_packet(DetectSession& session, double capture_time, int link_layer_typ
     int clock = 0;
     const std::string pt = rtp->payload_type();
     const std::string dst_port = udp->port_dst();
-    if (session.sdp_codecs.count(dst_port) && session.sdp_codecs[dst_port].count(pt)) clock = clock_rate_of(session.sdp_codecs[dst_port][pt]);
-    else if (std::string static_codec; lookup_static_payload_codec(pt, static_codec)) clock = clock_rate_of(static_codec);
+    if (session.sdp_codecs.count(dst_port) && session.sdp_codecs[dst_port].count(pt)) {
+      clock = clock_rate_of(rtpmap_with_parameters(session.sdp_codecs[dst_port][pt], parameters_for(session.rtpmap_parameters, dst_port, pt)));
+    } else if (std::string static_codec; lookup_static_payload_codec(pt, static_codec)) clock = clock_rate_of(static_codec);
     note_jitter(acc, capture_time, rtp->timestamp(), clock);
 }
 
@@ -445,7 +459,7 @@ DetectResult finish_detect(DetectSession& session) {
     std::swap(reverse.src_ip, reverse.dst_ip);
     std::swap(reverse.src_port, reverse.dst_port);
     if (session.rtcp_by_flow.count(reverse)) rtcp_packets += session.rtcp_by_flow[reverse];
-    result.candidates.push_back(finish_rtp(item.second, session.sdp_codecs, rtcp_packets));
+    result.candidates.push_back(finish_rtp(item.second, session.sdp_codecs, session.rtpmap_parameters, rtcp_packets));
   }
   for (const auto& item : session.non_rtp) {
     result.candidates.push_back(finish_non_rtp(item.second));
@@ -554,6 +568,7 @@ std::string candidates_to_json(const DetectResult& result) {
     if (candidate.jitter_known) out << "      \"jitter_seconds\": " << candidate.jitter_seconds << ",\n";
     else out << "      \"jitter_seconds\": null,\n";
     out << "      \"clock_rate\": " << candidate.clock_rate << ",\n";
+    out << "      \"encoding_parameters\": " << json_string(candidate.encoding_parameters) << ",\n";
     out << "      \"rtcp_packets\": " << candidate.rtcp_packets << ",\n";
     out << "      \"flags\": [";
     for (size_t f = 0; f < candidate.flags.size(); ++f) {

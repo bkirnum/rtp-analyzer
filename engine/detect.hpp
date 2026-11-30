@@ -60,6 +60,8 @@ struct RtpCandidate {
   bool jitter_known = false;
   double jitter_seconds = 0;
   int clock_rate = 0;
+  // RFC 4566 rtpmap third field. Empty when the rtpmap omits encoding parameters.
+  std::string encoding_parameters;
   uint64_t rtcp_packets = 0;
   std::vector<StreamFlag> flags;
   bool suspicious = false;

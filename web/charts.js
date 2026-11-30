@@ -177,9 +177,13 @@
     return ((stream && stream.codec) || "").toLowerCase().indexOf("opus") !== -1;
   }
 
-  // Seconds per RTP timestamp tick. Opus is 48 kHz even when the codec
-  // string carries a channel count (opus/48000/2) or a playback rate.
+  // Seconds per RTP timestamp tick. clock_rate is the rtpmap clock (the
+  // second field). A named clock wins over a ratio taken from the CSV, which
+  // can follow an Opus playback rate instead of the RTP clock. Opus with no
+  // SDP still ticks at 48 kHz.
   function secondsPerTimestamp(stream, samples) {
+    const named = Number(stream && stream.clock_rate);
+    if (named >= 1000) return 1 / named;
     if (isOpus(stream)) return 1 / 48000;
     const rows = samples || [];
     for (let i = 0; i < rows.length; i++) {
@@ -188,15 +192,12 @@
         if (rate > 0 && Number.isFinite(rate)) return rate;
       }
     }
-    const named = Number(stream && stream.clock_rate);
-    if (named >= 1000) return 1 / named;
     if (stream && stream.media_kind === "video") return 1 / 90000;
     return 1 / 8000;
   }
 
   function clockLabel(stream, samples) {
     const hz = Math.round(1 / secondsPerTimestamp(stream, samples));
-    if (isOpus(stream)) return hz + " Hz (Opus RTP clock is 48 kHz)";
     return hz + " Hz";
   }
 

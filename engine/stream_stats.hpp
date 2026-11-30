@@ -31,6 +31,8 @@ struct StreamSummary {
   double average_bitrate_kbps = 0;
   uint64_t payload_bytes = 0;
   int clock_rate = 0;
+  // RFC 4566 rtpmap third field. Empty when the rtpmap omits encoding parameters.
+  std::string encoding_parameters;
   std::string csv_name;
   std::string csv;
   std::string media_name;
