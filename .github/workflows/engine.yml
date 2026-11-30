@@ -33,6 +33,7 @@ jobs:
           python3 tests/check_process.py build/rtp_process tests/data/linphone_small.pcap
           python3 tests/check_process_robust.py build/rtp_process
           python3 tests/check_opus_stereo.py build/rtp_process
+          python3 tests/check_opus_csv.py build/rtp_process
 
   wasm:
     name: WebAssembly
@@ -71,3 +72,5 @@ jobs:
         run: python3 tests/check_wasm_process.py build/rtp_process web/rtp_detect.js tests/data/linphone_small.pcap
       - name: WASM Opus decode
         run: python3 tests/check_wasm_opus.py web/rtp_detect.js
+      - name: Opus TOC columns match native
+        run: python3 tests/check_opus_csv.py build/rtp_process web/rtp_detect.js
