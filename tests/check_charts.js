@@ -12,9 +12,17 @@ function modelFromCsv(csvPath, codec, media, clockRate) {
   const stream = { codec: codec, media_kind: media, clock_rate: Number(clockRate) || 0, csv: csv };
   const parsed = charts.parseStreamCsv(csv);
   if (parsed.error) return { error: parsed.error };
+  const first = parsed.samples[0] || {};
   const out = {
     clockHz: 1 / charts.secondsPerTimestamp(stream, parsed.samples),
     sampleCount: parsed.samples.length,
+    opus: Object.prototype.hasOwnProperty.call(first, "opusMode") ? {
+      mode: first.opusMode,
+      bandwidth: first.opusBandwidth,
+      sampleRateHz: first.opusSampleRateHz,
+      frameDurationMs: first.opusFrameDurationMs,
+      channels: first.opusChannels,
+    } : null,
     charts: {},
   };
   charts.chartsFor(stream).forEach((definition) => {
@@ -184,6 +192,51 @@ test("quoted commas in later columns do not move the gap", () => {
   assert.strictEqual(parsed.samples[1].seqGap, 1);
   assert.strictEqual(parsed.samples[1].sequence, 8);
   assert.strictEqual(parsed.samples[0].sequence, 7);
+});
+
+test("Opus TOC columns do not shift the chart fields", () => {
+  const header = [
+    "No.", "PCAP No.", "Capture Time", "Timestamp", "Sequence Number", "SSRC", "Payload Type", "Marker",
+    "Network Time (s)", "RTP Time (s)", "Network Time Normalized (s)", "RTP Time Normalized (s)",
+    "Network Time Delta (s)", "  Network Time Delta Normalized Sum (s)", "RTP Time Delta (s)",
+    "Network Delay (s)", "Network Jitter (s)", "Network Drift (s)", "Payload Size", "Timestamp Delta",
+    "Sequence Gap", "Padding Flag", "Average Bitrate (kbps)",
+    "Opus Coding Mode", "Opus Bandwidth", "Opus Sample Rate (Hz)", "Opus Frame Duration (ms)", "Opus Channels",
+    "RFC2833 Event", "RFC2833 End of Event", "RFC2833 Duration", "RFC2833 Event Volume", "Comfort Noise Level", "Abs Mean",
+  ].join(",");
+  const row = [
+    "1, 1, 1700000000, 48000, 1000, 0x11111111, 96, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0, 16",
+    "SILK", "WB", "16000", "20", "2",
+    "", "0", "0", "0", "0", "0",
+  ].join(",");
+  const next = [
+    "2, 2, 1700000000.02, 48960, 1001, 0x11111111, 96, 0, 0.02, 0.02, 0.02, 0.02, 0.02, 0, 0.02, 0, 0, 0, 20, 960, 1, 0, 32",
+    "CELT", "FB", "48000", "2.5", "1",
+    "", "0", "0", "0", "0", "0",
+  ].join(",");
+  const empty = [
+    "3, 3, 1700000000.04, 49920, 1003, 0x11111111, 96, 0, 0.04, 0.04, 0.04, 0.04, 0.02, 0, 0.02, 0, 0, 0, 4, 960, 2, 0, 16",
+    "", "", "", "", "",
+    "", "0", "0", "0", "0", "0",
+  ].join(",");
+  const parsed = charts.parseStreamCsv([header, row, next, empty].join("\n"));
+  assert.strictEqual(parsed.error, "");
+  assert.strictEqual(parsed.samples.length, 3);
+  assert.strictEqual(parsed.samples[1].seqGap, 1);
+  assert.strictEqual(parsed.samples[1].sequence, 1001);
+  assert.strictEqual(parsed.samples[1].timestampDelta, 960);
+  assert.ok(Math.abs(parsed.samples[1].captureS - 0.02) < 1e-9);
+  assert.strictEqual(parsed.samples[1].opusMode, "CELT");
+  assert.strictEqual(parsed.samples[1].opusBandwidth, "FB");
+  assert.strictEqual(parsed.samples[1].opusSampleRateHz, 48000);
+  assert.strictEqual(parsed.samples[1].opusFrameDurationMs, 2.5);
+  assert.strictEqual(parsed.samples[1].opusChannels, 1);
+  assert.strictEqual(parsed.samples[2].seqGap, 2);
+  assert.ok(Number.isNaN(parsed.samples[2].opusMode));
+  const stream = { codec: "opus/48000/2", media_kind: "audio", clock_rate: 2 };
+  const gaps = charts.chartsFor(stream).find((item) => item.id === "sequence-gaps").build(stream, parsed.samples);
+  assert.strictEqual(gaps.counts.lost, 1);
+  assert.strictEqual(1 / charts.secondsPerTimestamp(stream, parsed.samples), 48000);
 });
 
 test("a CSV without the chart columns is rejected", () => {

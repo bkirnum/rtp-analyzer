@@ -38,14 +38,19 @@
 // appliesTo decides which streams get a tab. build returns the model the
 // canvas draws. samples[] fields: index, captureS, rtpS, seqGap,
 // interarrivalS, timestamp, timestampDelta, rtpDeltaS, marker, sequence,
-// payloadSize, bitrateKbps. A plot series kind is "line", "markers", or
-// "stems". Set model.modes to [{ id, label, plots }] when one chart has
-// more than one view (the jitter chart does this for video frames).
-// Registering an id that already exists replaces that chart.
+// payloadSize, bitrateKbps, and, on a clear Opus CSV, opusMode,
+// opusBandwidth, opusSampleRateHz, opusFrameDurationMs, opusChannels.
+// A plot series kind is "line", "markers", or "stems". Set model.modes to
+// [{ id, label, plots }] when one chart has more than one view (the jitter
+// chart does this for video frames). Registering an id that already exists
+// replaces that chart.
 //
 // To use another CSV column, add it to COLUMN_FIELDS. The header text has
 // to match the engine, including the double space before
-// "Network Time Delta Normalized Sum (s)".
+// "Network Time Delta Normalized Sum (s)". Extra columns are ignored until
+// they are listed. That includes the five Opus TOC columns the engine
+// inserts before "RFC2833 Event". Numeric cells stay numbers. A cell that
+// is not a number, such as Opus Coding Mode, stays text.
 (function (root, factory) {
   const api = factory(root);
   if (typeof module === "object" && module.exports) module.exports = api;
@@ -63,6 +68,12 @@
     "Sequence Number": "sequence",
     "Payload Size": "payloadSize",
     "Average Bitrate (kbps)": "bitrateKbps",
+    // Cleartext Opus only. Inserted before the RFC2833 columns.
+    "Opus Coding Mode": "opusMode",
+    "Opus Bandwidth": "opusBandwidth",
+    "Opus Sample Rate (Hz)": "opusSampleRateHz",
+    "Opus Frame Duration (ms)": "opusFrameDurationMs",
+    "Opus Channels": "opusChannels",
   };
 
   const REQUIRED = ["captureS", "rtpS", "seqGap", "interarrivalS", "timestamp", "timestampDelta", "rtpDeltaS", "marker", "sequence"];
@@ -126,6 +137,12 @@
     return fields;
   }
 
+  function cellValue(raw) {
+    if (raw === undefined || raw === "") return NaN;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : raw;
+  }
+
   function parseStreamCsv(csv) {
     const text = String(csv || "").replace(/^\uFEFF/, "");
     const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
@@ -146,8 +163,7 @@
       const sample = { index: samples.length };
       Object.keys(indexByField).forEach((field) => {
         const raw = cells[indexByField[field]];
-        const value = raw === undefined || raw === "" ? NaN : Number(raw);
-        sample[field] = value;
+        sample[field] = cellValue(raw);
       });
       if (!Number.isFinite(sample.captureS) || !Number.isFinite(sample.rtpS)) continue;
       sample.marker = sample.marker ? 1 : 0;

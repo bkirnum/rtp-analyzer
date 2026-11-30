@@ -16,6 +16,16 @@ The browser page does this in WebAssembly. The capture is read locally and is no
 
 Limits today: SRTP-encrypted media cannot be decoded. EVS and EVRC decoding is not supported yet. Video streams get stats, a CSV, and the raw payload only.
 
+Opus streams whose payload is in the clear add five columns to each per-packet CSV row, taken from that packet's TOC byte (RFC 6716 section 3.1). They sit after Average Bitrate (kbps) and before the RFC2833 columns. The values can change from packet to packet:
+
+- **Opus Coding Mode** — `SILK`, `hybrid`, or `CELT`.
+- **Opus Bandwidth** — `NB`, `MB`, `WB`, `SWB`, or `FB`.
+- **Opus Sample Rate (Hz)** — `8000`, `12000`, `16000`, `24000`, or `48000`, the effective audio bandwidth from the TOC. The RTP timestamp clock stays 48 kHz.
+- **Opus Frame Duration (ms)** — `2.5`, `5`, `10`, `20`, `40`, or `60`, the duration of one frame from the TOC configuration. A packet that carries several frames still reports that frame size.
+- **Opus Channels** — `1` or `2`, from the TOC stereo bit.
+
+A payload is in the clear when SDP did not mark the media port as SRTP. An `m=` line with `RTP/SAVP` or `RTP/SAVPF` (including `UDP/TLS/RTP/SAVPF`) is encrypted. `RTP/AVP` and `RTP/AVPF` are clear, and so is a stream with no SDP. The tool does not decrypt SRTP, so an encrypted Opus stream keeps the ordinary audio CSV and these columns are omitted. Other codecs are unchanged. The native tool and the browser module use the same columns.
+
 The tree is the July 2025 macOS app ("RTP Analyzer App") and its C++ engine. The engine sources match that drop, plus the standard headers required to compile with GCC and Apple Clang.
 
 ## Layout

@@ -4,6 +4,7 @@
 #include "detect.hpp"
 #include "Packet.h"
 #include "g711_tables.hpp"
+#include "opus_toc.hpp"
 #include "pcap_file.hpp"
 #include "static_payload.hpp"
 
@@ -63,6 +64,7 @@ struct LiveStream {
   unsigned rtp_samples_last = 0;
   double rfc3550_jitter = 0;
   bool saw_delta = false;
+  bool opus_toc_columns = false;
   std::string csv;
   std::vector<uint8_t> media;
   size_t media_pos = 0;
@@ -241,6 +243,11 @@ void ensure_names(LiveStream& stream, const std::string& payload_type) {
   const std::string channels = std::to_string(static_cast<unsigned>(stream.resolved.channels));
   stream.summary.csv_name = filename_base + "." + label + "-" + rate + "-" + channels + ".csv";
   stream.csv = stream.resolved.media_kind == "video" ? kSharedHeader : kAudioHeader;
+  if (stream.opus_toc_columns) {
+    const std::string marker = ", RFC2833 Event";
+    const auto pos = stream.csv.find(marker);
+    if (pos != std::string::npos) stream.csv.insert(pos, kOpusTocCsvHeader);
+  }
   if (g711_codec(stream.resolved.codec)) {
     stream.summary.media_name = filename_base + "." + label + "-" + std::to_string(stream.resolved.sample_rate) + "-" +
                                 std::to_string(stream.resolved.channels) + ".i16lin.pcm";
@@ -268,7 +275,8 @@ bool session_matches(const LiveSession& session, const std::shared_ptr<packet>& 
   return false;
 }
 
-void accept_packet(LiveStream& stream, const std::shared_ptr<packet>& parsed, double network_time, double absolute_time, bool include_in_decode) {
+void accept_packet(LiveStream& stream, const std::shared_ptr<packet>& parsed, double network_time, double absolute_time,
+                    bool include_in_decode, bool packet_is_opus) {
   auto rtp = parsed->realtime_transport_protocol();
   const unsigned timestamp = rtp->timestamp();
   const uint16_t seq = rtp->seq_num();
@@ -302,6 +310,13 @@ void accept_packet(LiveStream& stream, const std::shared_ptr<packet>& parsed, do
   ensure_names(stream, rtp->payload_type());
   const std::string capture_text = std::to_string(absolute_time);
   stream.csv += csv_row(stream, parsed, capture_text, network_time);
+  if (stream.opus_toc_columns) {
+    if (packet_is_opus) {
+      stream.csv += opus_toc_csv_fields(rtp->payload(), rtp->payload_size());
+    } else {
+      stream.csv += kOpusTocCsvEmpty;
+    }
+  }
   stream.csv.push_back('\n');
 
   const uint8_t* payload = rtp->payload();
@@ -337,6 +352,13 @@ void accept_packet(LiveStream& stream, const std::shared_ptr<packet>& parsed, do
   }
   stream.rtp_samples_last = decoded_bytes >> 1;
   stream.samples_prev = (decoded_bytes + silence_bytes) >> 1;
+  if (packet_is_opus && stream.opus_toc_columns) {
+    const unsigned opus_samples = opus_packet_rtp_samples(payload, payload_size);
+    if (opus_samples > 0) {
+      stream.samples_prev = opus_samples;
+      stream.rtp_samples_last = opus_samples;
+    }
+  }
 
   stream.network_time_prev = network_time;
   stream.rtp_timestamp_prev = timestamp;
@@ -394,6 +416,7 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
 
   std::map<std::string, SeenStream> seen;
   std::map<std::string, std::map<std::string, std::string>> sdp_by_port;
+  std::map<std::string, bool> encrypted_ports;
   std::string read_error;
   const bool scanned = read_capture_buffer(data, size, [&](const CapturePacketView& view) {
     if (!read_error.empty()) return;
@@ -408,6 +431,7 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
         std::map<std::string, std::map<std::string, std::map<std::string, std::string>>> options;
         sip->codec_info(codecs, options);
         for (const auto& port : codecs) sdp_by_port[port.first] = port.second;
+        for (const auto& entry : sip->map_port_encrypted()) encrypted_ports[entry.first] = entry.second;
       }
     }
     auto rtp = parsed->realtime_transport_protocol();
@@ -547,6 +571,9 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
       stream->summary.codec = item->second.codec;
       stream->summary.media_kind = stream->resolved.media_kind;
       stream->summary.clock_rate = clock_rate_of(codec);
+      const auto encrypted = encrypted_ports.find(stream->dst_port);
+      const bool payload_encrypted = encrypted != encrypted_ports.end() && encrypted->second;
+      stream->opus_toc_columns = opus_toc_csv_enabled(stream->resolved.codec, payload_encrypted);
       if (stream->summary.clock_rate == 0) {
         stream->summary.clock_rate = stream->resolved.seconds_per_timestamp > 0
                                          ? static_cast<int>(std::lround(1.0 / stream->resolved.seconds_per_timestamp))
@@ -554,7 +581,8 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
       }
       session->streams.push_back(stream);
     }
-    accept_packet(*stream, parsed, view.timestamp_seconds - start_time, view.timestamp_seconds, include_in_decode);
+    accept_packet(*stream, parsed, view.timestamp_seconds - start_time, view.timestamp_seconds, include_in_decode,
+                  codec.find("opus") != std::string::npos);
   }, read_error);
   if (!result.error.empty()) return result;
   if (!processed || !read_error.empty()) {

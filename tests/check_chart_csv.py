@@ -154,6 +154,15 @@ def main() -> int:
         opus = chart_model(by_kind["opus"], "opus/48000/2", "audio", 2)
         if abs(opus["clockHz"] - 48000) > 1:
             return fail("opus chart clock %s" % opus["clockHz"])
+        # Payload TOC 0x00 is SILK, NB, 8 kHz audio, 10 ms, mono. The RTP clock stays 48 kHz.
+        if opus.get("opus") != {
+            "mode": "SILK", "bandwidth": "NB", "sampleRateHz": 8000,
+            "frameDurationMs": 10, "channels": 1,
+        }:
+            return fail("opus toc chart fields %s" % opus.get("opus"))
+        audio = chart_model(by_kind["audio"], "PCMU/8000", "audio", 8000)
+        if audio.get("opus") is not None:
+            return fail("PCMU csv was parsed as having Opus TOC columns")
         opus_rtp = series(opus["charts"]["rtp-vs-capture"]["plots"][0], "RTP time")
         for index, point in enumerate(opus_rtp):
             if not close(point["y"], index * 0.02, 1e-5):

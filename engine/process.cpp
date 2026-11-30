@@ -51,7 +51,8 @@ bool is_dtls(const uint8_t* payload, size_t size) {
   return payload[1] == 0xfe && (payload[2] == 0xff || payload[2] == 0xfd || payload[2] == 0xfc);
 }
 
-bool scan_capture(const std::string& filename, std::map<std::string, SeenStream>& seen, std::string& error) {
+bool scan_capture(const std::string& filename, std::map<std::string, SeenStream>& seen,
+                  std::map<std::string, bool>& encrypted_ports, std::string& error) {
   char pcap_error[PCAP_ERRBUF_SIZE];
   pcap_t* pcap = pcap_open_offline(filename.c_str(), pcap_error);
   if (!pcap) {
@@ -82,7 +83,12 @@ bool scan_capture(const std::string& filename, std::map<std::string, SeenStream>
     const unsigned packet_length = header->caplen <= header->len ? header->caplen : header->len;
     auto parsed = std::make_shared<packet>(const_cast<uint8_t*>(bytes), packet_length, packet_no, link_layer_type);
     if (auto sip = parsed->session_initiation_protocol()) {
-      if (sip->has_sdp()) sip->codec_info(sdp_codecs, sdp_options);
+      if (sip->has_sdp()) {
+        sip->codec_info(sdp_codecs, sdp_options);
+        // RTP/SAVP (and RTP/SAVPF) sets the port encrypted. There is no decryptor,
+        // so that flag is what keeps Opus TOC columns off a ciphertext CSV.
+        for (const auto& entry : sip->map_port_encrypted()) encrypted_ports[entry.first] = entry.second;
+      }
     }
     auto rtp = parsed->realtime_transport_protocol();
     auto udp = parsed->user_datagram_protocol();
@@ -162,7 +168,8 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
   global_options_.disable_media_generation = false;
 
   std::map<std::string, SeenStream> seen;
-  if (!scan_capture(request.capture_path, seen, result.error)) return result;
+  std::map<std::string, bool> encrypted_ports;
+  if (!scan_capture(request.capture_path, seen, encrypted_ports, result.error)) return result;
 
   std::map<std::string, Resolved> resolved;
   std::map<std::string, StreamProcessStatus> outcomes;
@@ -277,6 +284,9 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
         outcomes[key].message = "could not open a session for " + key;
         continue;
       }
+      // The stream object is constructed before this, with encryption still false.
+      // Apply the SDP flag before the first packet writes the CSV header.
+      current->apply_port_encryption(encrypted_ports);
       current->insert(parsed, capture_time - start_time, capture_text, codec, options, added);
     } catch (const std::exception& ex) {
       outcomes[key].status = "error";
