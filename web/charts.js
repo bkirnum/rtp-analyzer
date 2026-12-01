@@ -51,8 +51,11 @@
 // columns. Video congestion uses one observation per frame, on the same
 // grouping as the Frames view, so the intra-frame arrival comb is not a
 // spike. The built-in charts shade those windows. mount() lists them above
-// the tabs; choosing one sets model.focus. Add a kind in EVENT_STYLES when
-// a later pass detects something else. The charts only shade and list events.
+// the tabs; choosing one sets model.focus. When stream.mitigation is present,
+// a loss-burst row also says how many of its packets were recovered. Add a
+// kind in EVENT_STYLES when a later pass detects something else. The charts
+// only shade and list events. The Mitigation chart reads stream.mitigation
+// rather than a new per-packet column.
 //
 // To use another CSV column, add it to COLUMN_FIELDS. The header text has
 // to match the engine, including the double space before
@@ -99,6 +102,12 @@
     rfc: "#9a3412",
     congestionBand: "rgba(180, 83, 9, 0.20)",
     lossBand: "rgba(180, 35, 24, 0.18)",
+    wire: "#b42318",
+    residual: "#0f6e56",
+    rtx: "#1f4b99",
+    red: "#7c3aed",
+    fec: "#0e7490",
+    late: "#667085",
   };
 
   // median + k * scale, with scale = max(MAD, fraction of the median, floor).
@@ -630,11 +639,49 @@
     return { x0: event.startS - pad, x1: event.endS + pad };
   }
 
-  function formatEventLabel(event) {
+  // Gaps from the mitigation report whose revealing packet falls in a loss burst.
+  function lossRecoveryForEvent(event, mitigation) {
+    if (!mitigation || !event || event.kind !== "loss") return null;
+    let lost = 0;
+    let recovered = 0;
+    let residual = 0;
+    let late = 0;
+    (mitigation.gaps || []).forEach((gap) => {
+      const t = Number(gap.t);
+      if (!(t > event.startS + 1e-9 && t <= event.endS + 1e-6)) return;
+      lost += Number(gap.lost) || 0;
+      recovered += Number(gap.recovered) || 0;
+      residual += Number(gap.residual) || 0;
+      late += Number(gap.late) || 0;
+    });
+    if (!lost) return null;
+    return { lost: lost, recovered: recovered, residual: residual, late: late };
+  }
+
+  function burstRecoverySummary(detected, mitigation) {
+    if (!mitigation) return "";
+    let lost = 0;
+    let recovered = 0;
+    let residual = 0;
+    (detected.loss || []).forEach((event) => {
+      const extra = lossRecoveryForEvent(event, mitigation);
+      if (!extra) return;
+      lost += extra.lost;
+      recovered += extra.recovered;
+      residual += extra.residual;
+    });
+    if (!lost) return "";
+    return "burst packets recovered " + recovered + " of " + lost + ", residual " + residual;
+  }
+
+  function formatEventLabel(event, mitigation) {
     const span = event.startS.toFixed(3) + "–" + event.endS.toFixed(3) + " s";
     if (event.kind === "loss") {
       const gaps = event.burstCount === 1 ? "1 gap" : event.burstCount + " gaps";
-      return "Loss burst " + span + " · " + event.burstLength + " packets · " + gaps;
+      let text = "Loss burst " + span + " · " + event.burstLength + " packets · " + gaps;
+      const extra = lossRecoveryForEvent(event, mitigation);
+      if (extra) text += " · recovered " + extra.recovered + " · residual " + extra.residual;
+      return text;
     }
     let via = "inter-arrival";
     if (event.signals && event.signals.indexOf("interarrival") !== -1 && event.signals.indexOf("jitter") !== -1) via = "inter-arrival and jitter";
@@ -646,12 +693,13 @@
       + " · " + event.lostPackets + " lost";
   }
 
-  function renderEventList(detected, onSelect) {
+  function renderEventList(detected, mitigation, onSelect) {
     const box = document.createElement("div");
     box.className = "chart-events";
     const summary = document.createElement("p");
     summary.className = "chart-event-summary";
-    summary.textContent = detected.summaryText;
+    const burstNote = burstRecoverySummary(detected, mitigation);
+    summary.textContent = detected.summaryText + (burstNote ? " · " + burstNote : "");
     box.appendChild(summary);
     const buttons = [];
     if (detected.events.length) {
@@ -663,7 +711,7 @@
         const item = document.createElement("li");
         const button = document.createElement("button");
         button.type = "button";
-        button.textContent = formatEventLabel(event);
+        button.textContent = formatEventLabel(event, mitigation);
         button.setAttribute("aria-pressed", "false");
         button.addEventListener("click", () => onSelect(index));
         buttons.push(button);
@@ -873,6 +921,116 @@
     build: buildJitterChart,
   });
 
+  function recoveryMarkers(report, technique, lateOnly) {
+    const series = report.series || [];
+    return (report.recoveries || []).filter((item) => (lateOnly ? item.late : !item.late && item.technique === technique)).map((item) => {
+      let y = 0;
+      series.forEach((point) => {
+        if (Number(point.t) <= Number(item.t) + 1e-9) y = Number(point.wire) || 0;
+      });
+      const delayMs = (Number(item.delay_s) || 0) * 1000;
+      return {
+        x: Number(item.t) || 0,
+        y: y,
+        note: (item.technique || "recovery") + " seq " + item.seq + " · " + delayMs.toFixed(1) + " ms from " + (item.basis || "loss") + (item.late ? " · late" : ""),
+      };
+    });
+  }
+
+  function rtxDelayPoints(report) {
+    const windowS = Number(report.playout_window_s) > 0 ? Number(report.playout_window_s) : 0.2;
+    const delays = (report.rtx_delays_s || []).map(Number).filter((value) => Number.isFinite(value) && value >= 0);
+    const binS = 0.02;
+    const span = Math.max(windowS, delays.reduce((max, value) => Math.max(max, value), 0), binS);
+    const bins = Math.max(1, Math.ceil((span + 1e-9) / binS));
+    const counts = new Array(bins).fill(0);
+    delays.forEach((delay) => {
+      let index = Math.floor(delay / binS);
+      if (index < 0) index = 0;
+      if (index >= bins) index = bins - 1;
+      counts[index] += 1;
+    });
+    return {
+      windowS: windowS,
+      points: counts.map((count, index) => ({
+        x: (index + 0.5) * binS * 1000,
+        y: count,
+        note: count + (count === 1 ? " RTX packet" : " RTX packets"),
+      })),
+    };
+  }
+
+  function buildMitigationChart(stream, samples) {
+    const report = stream && stream.mitigation;
+    const detected = detectEvents(stream || {}, samples || []);
+    const bands = eventBands(detected);
+    if (!report || !Array.isArray(report.series)) {
+      return {
+        summary: "No mitigation report on this stream.",
+        caption: "Loss mitigation is a separate report on the process result. The per-packet CSV columns are unchanged.",
+        plots: [{
+          xLabel: "Capture time (s)",
+          yLabel: "Cumulative packets",
+          series: [{ name: "Wire loss", color: COLOR.wire, kind: "line", points: [{ x: 0, y: 0 }] }],
+        }],
+      };
+    }
+    const wire = report.series.map((point) => ({ x: Number(point.t) || 0, y: Number(point.wire) || 0 }));
+    const residual = report.series.map((point) => ({ x: Number(point.t) || 0, y: Number(point.residual) || 0 }));
+    const delay = rtxDelayPoints(report);
+    const burst = burstRecoverySummary(detected, report);
+    const windowMs = Math.round(delay.windowS * 1000);
+    const summary = "Wire loss " + (report.wire_lost || 0)
+      + " · residual " + (report.residual_lost || 0)
+      + " · RTX " + (report.recovered_rtx || 0)
+      + " · RED " + (report.recovered_red || 0)
+      + " · FEC " + (report.recovered_fec || 0)
+      + " · late " + (report.late_recoveries || 0)
+      + " · NACKs " + (report.nack_requests || 0)
+      + (burst ? " · " + burst : "");
+    const notes = (report.notes || []).join(" ");
+    return {
+      summary: summary,
+      caption: "The red line is packets lost on the wire. The green line is what is still lost after RTX, RED, and ULPFEC recoveries that arrived inside " + windowMs + " ms. Markers sit on the wire-loss line when a recovery arrives. RTX delay is from the NACK that named the sequence, or from the packet that revealed the gap when there was no NACK. FlexFEC and Opus in-band FEC are detected only and are not in these counts. " + notes,
+      modes: [
+        {
+          id: "loss",
+          label: "Loss",
+          plots: [{
+            xLabel: "Capture time (s)",
+            yLabel: "Cumulative packets",
+            bands: bands,
+            series: [
+              { name: "Wire loss", color: COLOR.wire, kind: "line", points: wire.length ? wire : [{ x: 0, y: 0 }] },
+              { name: "After recovery", color: COLOR.residual, kind: "line", points: residual.length ? residual : [{ x: 0, y: 0 }] },
+              { name: "RTX", color: COLOR.rtx, kind: "markers", points: recoveryMarkers(report, "rtx", false) },
+              { name: "RED", color: COLOR.red, kind: "markers", points: recoveryMarkers(report, "red", false) },
+              { name: "FEC", color: COLOR.fec, kind: "markers", points: recoveryMarkers(report, "fec", false) },
+              { name: "Late", color: COLOR.late, kind: "markers", points: recoveryMarkers(report, "", true) },
+            ],
+          }],
+        },
+        {
+          id: "rtx-delay",
+          label: "RTX delay",
+          plots: [{
+            xLabel: "Delay (ms)",
+            yLabel: "RTX packets",
+            guides: [{ type: "vertical", x: windowMs, label: "Playout window" }],
+            series: [{ name: "RTX delay", color: COLOR.rtx, kind: "stems", points: delay.points }],
+          }],
+        },
+      ],
+    };
+  }
+
+  registerChart({
+    id: "mitigation",
+    title: "Mitigation",
+    appliesTo: appliesToMedia(["audio", "video"]),
+    build: buildMitigationChart,
+  });
+
   function renderer() {
     if (typeof module === "object" && module.exports) return require("./chart.js");
     return root.RtpChart;
@@ -910,7 +1068,7 @@
       focus = null;
       if (eventList) eventList.setSelected(-1);
     }
-    eventList = renderEventList(detected, (index) => {
+    eventList = renderEventList(detected, (stream || {}).mitigation, (index) => {
       focus = focusWindow(detected.events[index]);
       eventList.setSelected(index);
       show(tabIndex);
@@ -967,6 +1125,8 @@
     rfc3550: rfc3550,
     timingObservations: timingObservations,
     detectEvents: detectEvents,
+    lossRecoveryForEvent: lossRecoveryForEvent,
+    burstRecoverySummary: burstRecoverySummary,
     eventThresholds: EVENT_THRESHOLDS,
     focusWindow: focusWindow,
     mount: mount,

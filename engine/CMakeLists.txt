@@ -63,6 +63,8 @@ add_library(rtp_analyzer STATIC
   VP8Obj.cpp
   VP9Obj.cpp
   process.cpp
+  mitigation.cpp
+  pcap_file.cpp
 )
 
 target_include_directories(rtp_analyzer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -101,6 +103,7 @@ add_executable(stream_json
   selection.cpp
   stream_stats.cpp
   audio_decode.cpp
+  mitigation.cpp
 )
 target_link_libraries(stream_json PRIVATE
   rtp_detect_core
@@ -157,4 +160,10 @@ add_test(
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_clock_rate.py"
           "$<TARGET_FILE:rtp_detect>"
           "$<TARGET_FILE:stream_json>"
+)
+add_test(
+  NAME loss_mitigation
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_mitigation.py"
+          "$<TARGET_FILE:stream_json>"
+          "$<TARGET_FILE:rtp_process>"
 )

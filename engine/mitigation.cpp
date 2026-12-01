@@ -1,0 +1,1112 @@
+#include "mitigation.hpp"
+
+#include "Options.h"
+#include "Packet.h"
+#include "detect.hpp"
+#include "pcap_file.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <iomanip>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <utility>
+
+extern Options global_options_;
+
+namespace {
+
+enum class Role { Media, Red, Rtx, Ulpfec, Flexfec };
+
+struct PayloadDesc {
+  Role role = Role::Media;
+  int apt = -1;
+  bool opus = false;
+  bool useinbandfec = false;
+};
+
+struct MediaSection {
+  std::string kind;
+  bool nack = false;
+  std::map<int, PayloadDesc> payloads;
+  std::vector<std::pair<uint32_t, uint32_t>> fid;
+  std::vector<std::pair<uint32_t, uint32_t>> fec_fr;
+};
+
+struct StoredRtp {
+  double time = 0;
+  std::string src_ip;
+  std::string dst_ip;
+  std::string src_port;
+  std::string dst_port;
+  uint32_t ssrc = 0;
+  uint16_t seq = 0;
+  uint32_t timestamp = 0;
+  int pt = -1;
+  std::vector<uint8_t> payload;
+  int64_t ext = 0;
+};
+
+struct NackMessage {
+  double time = 0;
+  uint32_t media_ssrc = 0;
+  std::vector<uint16_t> seqs;
+};
+
+struct RedCopy {
+  uint32_t timestamp = 0;
+  double time = 0;
+};
+
+struct FecCopy {
+  std::vector<uint16_t> seqs;
+  double time = 0;
+};
+
+struct RtxCopy {
+  uint16_t osn = 0;
+  double time = 0;
+};
+
+struct StreamAcc {
+  std::string key;
+  std::string dst_port;
+  std::string src_ip;
+  std::string dst_ip;
+  std::string src_port;
+  uint32_t ssrc = 0;
+  bool seen = false;
+  bool nack_signaled = false;
+  bool rtx_signaled = false;
+  bool red_signaled = false;
+  bool ulpfec_signaled = false;
+  bool flexfec_signaled = false;
+  bool opus_inband = false;
+  bool saw_flexfec_packet = false;
+  std::vector<StoredRtp*> media;
+  std::vector<RedCopy> reds;
+  std::vector<FecCopy> fecs;
+  std::vector<RtxCopy> rtxs;
+  std::vector<NackMessage> nacks;
+  std::set<int64_t> received_ext;
+  std::map<int64_t, uint32_t> timestamp_of;
+};
+
+std::string lower_copy(std::string text) {
+  for (char& ch : text) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  return text;
+}
+
+std::string trim_copy(std::string text) {
+  size_t begin = 0;
+  while (begin < text.size() && std::isspace(static_cast<unsigned char>(text[begin]))) begin++;
+  size_t end = text.size();
+  while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1]))) end--;
+  return text.substr(begin, end - begin);
+}
+
+std::vector<std::string> split_ws(const std::string& text) {
+  std::vector<std::string> out;
+  std::string current;
+  for (char ch : text) {
+    if (std::isspace(static_cast<unsigned char>(ch))) {
+      if (!current.empty()) {
+        out.push_back(current);
+        current.clear();
+      }
+    } else {
+      current.push_back(ch);
+    }
+  }
+  if (!current.empty()) out.push_back(current);
+  return out;
+}
+
+std::string json_escape(const std::string& text) {
+  std::string out;
+  out.push_back('"');
+  for (unsigned char ch : text) {
+    switch (ch) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (ch < 0x20) {
+          char buf[8];
+          std::snprintf(buf, sizeof(buf), "\\u%04x", ch);
+          out += buf;
+        } else {
+          out.push_back(static_cast<char>(ch));
+        }
+    }
+  }
+  out.push_back('"');
+  return out;
+}
+
+std::string format_fixed(double value) {
+  std::ostringstream out;
+  out << std::fixed << std::setprecision(6) << value;
+  return out.str();
+}
+
+std::string format_ssrc(uint32_t value) {
+  std::ostringstream out;
+  out << "0x" << std::hex << std::setw(8) << std::setfill('0') << value;
+  return out.str();
+}
+
+bool parse_u32(const std::string& text, uint32_t& value) {
+  if (text.empty()) return false;
+  try {
+    size_t used = 0;
+    unsigned long parsed = std::stoul(text, &used, 10);
+    if (used != text.size() || parsed > 0xfffffffful) return false;
+    value = static_cast<uint32_t>(parsed);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+bool parse_int(const std::string& text, int& value) {
+  if (text.empty()) return false;
+  try {
+    size_t used = 0;
+    int parsed = std::stoi(text, &used, 10);
+    if (used != text.size()) return false;
+    value = parsed;
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+Role role_for_encoding(const std::string& encoding) {
+  const std::string name = lower_copy(encoding);
+  if (name == "rtx") return Role::Rtx;
+  if (name == "red") return Role::Red;
+  if (name == "ulpfec") return Role::Ulpfec;
+  if (name == "flexfec" || name.rfind("flexfec-", 0) == 0) return Role::Flexfec;
+  return Role::Media;
+}
+
+void parse_fmtp(PayloadDesc& desc, const std::string& params) {
+  std::string rest = params;
+  while (!rest.empty()) {
+    const size_t semi = rest.find(';');
+    const std::string piece = trim_copy(semi == std::string::npos ? rest : rest.substr(0, semi));
+    rest = semi == std::string::npos ? std::string() : rest.substr(semi + 1);
+    const size_t eq = piece.find('=');
+    if (eq == std::string::npos || eq == 0) continue;
+    const std::string key = lower_copy(trim_copy(piece.substr(0, eq)));
+    const std::string value = trim_copy(piece.substr(eq + 1));
+    if (key == "apt") {
+      int apt = -1;
+      if (parse_int(value, apt)) desc.apt = apt;
+    } else if (key == "useinbandfec" && value == "1") {
+      desc.useinbandfec = true;
+    }
+  }
+}
+
+void parse_sdp(const std::string& text, std::map<std::string, MediaSection>& sections) {
+  std::string port;
+  size_t cursor = 0;
+  while (cursor < text.size()) {
+    size_t end = text.find('\n', cursor);
+    if (end == std::string::npos) end = text.size();
+    std::string line = trim_copy(text.substr(cursor, end - cursor));
+    cursor = end < text.size() ? end + 1 : text.size();
+    if (line.size() < 2) continue;
+    if (line.compare(0, 2, "m=") == 0) {
+      port.clear();
+      std::string kind;
+      if (line.compare(0, 7, "m=audio") == 0) kind = "audio";
+      else if (line.compare(0, 7, "m=video") == 0) kind = "video";
+      else continue;
+      const auto tokens = split_ws(line);
+      if (tokens.size() < 2) continue;
+      int port_number = 0;
+      if (!parse_int(tokens[1], port_number) || port_number <= 0) continue;
+      port = std::to_string(port_number);
+      MediaSection& section = sections[port];
+      if (section.kind.empty()) section.kind = kind;
+      continue;
+    }
+    if (port.empty() || line.compare(0, 2, "a=") != 0) continue;
+    const size_t colon = line.find(':');
+    if (colon == std::string::npos || colon < 2) continue;
+    const std::string type = lower_copy(line.substr(2, colon - 2));
+    const std::string value = trim_copy(line.substr(colon + 1));
+    MediaSection& section = sections[port];
+    if (type == "rtpmap") {
+      const auto tokens = split_ws(value);
+      if (tokens.size() < 2) continue;
+      int pt = -1;
+      if (!parse_int(tokens[0], pt)) continue;
+      const size_t slash = tokens[1].find('/');
+      const std::string encoding = slash == std::string::npos ? tokens[1] : tokens[1].substr(0, slash);
+      PayloadDesc& desc = section.payloads[pt];
+      desc.role = role_for_encoding(encoding);
+      desc.opus = lower_copy(encoding) == "opus";
+    } else if (type == "fmtp") {
+      const auto tokens = split_ws(value);
+      if (tokens.empty()) continue;
+      int pt = -1;
+      if (!parse_int(tokens[0], pt)) continue;
+      const size_t space = value.find_first_of(" \t");
+      if (space == std::string::npos) continue;
+      parse_fmtp(section.payloads[pt], value.substr(space + 1));
+    } else if (type == "rtcp-fb") {
+      const auto tokens = split_ws(value);
+      if (tokens.size() < 2) continue;
+      for (size_t i = 1; i < tokens.size(); ++i) {
+        if (lower_copy(tokens[i]) == "nack") section.nack = true;
+      }
+    } else if (type == "ssrc-group") {
+      const auto tokens = split_ws(value);
+      if (tokens.size() < 3) continue;
+      const std::string grouping = lower_copy(tokens[0]);
+      uint32_t first = 0;
+      uint32_t second = 0;
+      if (!parse_u32(tokens[1], first) || !parse_u32(tokens[2], second)) continue;
+      if (grouping == "fid") section.fid.emplace_back(first, second);
+      else if (grouping == "fec-fr") section.fec_fr.emplace_back(first, second);
+    }
+  }
+}
+
+const uint8_t* udp_payload(const std::shared_ptr<packet>& parsed, size_t& size) {
+  size = 0;
+  auto udp = parsed->user_datagram_protocol();
+  if (!udp || !parsed->data()) return nullptr;
+  const size_t start = static_cast<size_t>(udp->start()) + static_cast<size_t>(udp->size());
+  if (start > parsed->size()) return nullptr;
+  size = parsed->size() - start;
+  return parsed->data() + start;
+}
+
+bool is_stun(const uint8_t* payload, size_t size) {
+  return size >= 20 && payload[4] == 0x21 && payload[5] == 0x12 && payload[6] == 0xa4 && payload[7] == 0x42;
+}
+
+bool is_dtls(const uint8_t* payload, size_t size) {
+  if (size < 13) return false;
+  if (payload[0] < 20 || payload[0] > 25) return false;
+  return payload[1] == 0xfe && (payload[2] == 0xff || payload[2] == 0xfd || payload[2] == 0xfc);
+}
+
+bool supported_link(int link_type) {
+  return link_type == 0 || link_type == 1 || link_type == 12 || link_type == 113;
+}
+
+void parse_nack_packet(const uint8_t* data, size_t size, double time, std::vector<NackMessage>& out) {
+  size_t offset = 0;
+  while (offset + 4 <= size) {
+    const uint8_t first = data[offset];
+    const uint8_t pt = data[offset + 1];
+    if (((first >> 6) & 0x3) != 2) break;
+    const uint16_t words = static_cast<uint16_t>((data[offset + 2] << 8) | data[offset + 3]);
+    const size_t packet_bytes = static_cast<size_t>(words + 1) * 4;
+    if (packet_bytes < 4 || offset + packet_bytes > size) break;
+    size_t body_end = offset + packet_bytes;
+    if (first & 0x20) {
+      const uint8_t pad = data[body_end - 1];
+      if (pad > 0 && pad < packet_bytes) body_end -= pad;
+    }
+    const int fmt = first & 0x1f;
+    if (pt == 205 && fmt == 1 && body_end >= offset + 12) {
+      NackMessage message;
+      message.time = time;
+      message.media_ssrc = (static_cast<uint32_t>(data[offset + 8]) << 24) |
+                           (static_cast<uint32_t>(data[offset + 9]) << 16) |
+                           (static_cast<uint32_t>(data[offset + 10]) << 8) |
+                           static_cast<uint32_t>(data[offset + 11]);
+      for (size_t cursor = offset + 12; cursor + 4 <= body_end; cursor += 4) {
+        const uint16_t pid = static_cast<uint16_t>((data[cursor] << 8) | data[cursor + 1]);
+        const uint16_t blp = static_cast<uint16_t>((data[cursor + 2] << 8) | data[cursor + 3]);
+        message.seqs.push_back(pid);
+        for (int bit = 0; bit < 16; ++bit) {
+          if (blp & (1u << bit)) message.seqs.push_back(static_cast<uint16_t>(pid + 1 + bit));
+        }
+      }
+      if (!message.seqs.empty()) out.push_back(std::move(message));
+    }
+    offset += packet_bytes;
+  }
+}
+
+struct RedBlock {
+  int pt = 0;
+  uint16_t timestamp_offset = 0;
+  bool primary = false;
+  size_t offset = 0;
+  size_t length = 0;
+};
+
+bool parse_red(const uint8_t* data, size_t size, std::vector<RedBlock>& blocks) {
+  std::vector<RedBlock> headers;
+  size_t cursor = 0;
+  while (cursor < size && headers.size() < 32) {
+    const uint8_t head = data[cursor++];
+    RedBlock block;
+    block.pt = head & 0x7f;
+    if (head & 0x80) {
+      if (cursor + 3 > size) return false;
+      block.timestamp_offset = static_cast<uint16_t>((data[cursor] << 6) | (data[cursor + 1] >> 2));
+      block.length = static_cast<size_t>(((data[cursor + 1] & 0x03) << 8) | data[cursor + 2]);
+      cursor += 3;
+      block.primary = false;
+      headers.push_back(block);
+    } else {
+      block.primary = true;
+      headers.push_back(block);
+      break;
+    }
+  }
+  if (headers.empty() || !headers.back().primary) return false;
+  for (RedBlock& block : headers) {
+    if (block.primary) block.length = size - cursor;
+    if (cursor + block.length > size) return false;
+    block.offset = cursor;
+    cursor += block.length;
+  }
+  if (cursor != size) return false;
+  blocks = std::move(headers);
+  return true;
+}
+
+bool parse_ulpfec_mask(const uint8_t* data, size_t size, std::vector<uint16_t>& seqs) {
+  if (size < 14) return false;
+  const bool long_mask = (data[0] & 0x40) != 0;
+  const size_t header = long_mask ? 18 : 14;
+  if (size < header) return false;
+  const uint16_t base = static_cast<uint16_t>((data[2] << 8) | data[3]);
+  uint64_t mask = 0;
+  size_t bits = 16;
+  if (!long_mask) {
+    mask = (static_cast<uint64_t>(data[12]) << 8) | data[13];
+  } else {
+    bits = 48;
+    mask = (static_cast<uint64_t>(data[12]) << 40) | (static_cast<uint64_t>(data[13]) << 32) |
+           (static_cast<uint64_t>(data[14]) << 24) | (static_cast<uint64_t>(data[15]) << 16) |
+           (static_cast<uint64_t>(data[16]) << 8) | static_cast<uint64_t>(data[17]);
+  }
+  for (size_t bit = 0; bit < bits; ++bit) {
+    if (mask & (1ull << (bits - 1 - bit))) seqs.push_back(static_cast<uint16_t>(base + bit));
+  }
+  return !seqs.empty();
+}
+
+int64_t align_seq(uint16_t raw, int64_t hint) {
+  const int16_t delta = static_cast<int16_t>(raw - static_cast<uint16_t>(hint));
+  return hint + delta;
+}
+
+bool same_raw(int64_t ext, uint16_t raw) {
+  return static_cast<uint16_t>(ext) == raw;
+}
+
+struct Unwrapper {
+  bool have = false;
+  uint16_t last = 0;
+  int64_t ext = 0;
+  int64_t add(uint16_t seq) {
+    if (!have) {
+      have = true;
+      last = seq;
+      ext = seq;
+      return ext;
+    }
+    ext += static_cast<int16_t>(seq - last);
+    last = seq;
+    return ext;
+  }
+};
+
+bool infer_timestamp(const std::map<int64_t, uint32_t>& stamps, int64_t seq, uint32_t& out) {
+  if (stamps.empty()) return false;
+  const auto upper = stamps.lower_bound(seq);
+  if (upper != stamps.end() && upper != stamps.begin()) {
+    const auto lower = std::prev(upper);
+    const int64_t seq_span = upper->first - lower->first;
+    const int64_t ts_span = static_cast<int32_t>(upper->second - lower->second);
+    if (seq_span > 0 && ts_span % seq_span == 0) {
+      out = lower->second + static_cast<uint32_t>((ts_span / seq_span) * (seq - lower->first));
+      return true;
+    }
+  }
+  int64_t step = 0;
+  bool have_step = false;
+  auto previous = stamps.begin();
+  auto current = std::next(previous);
+  for (; current != stamps.end(); ++current, ++previous) {
+    const int64_t seq_span = current->first - previous->first;
+    if (seq_span <= 0) continue;
+    const int64_t ts_span = static_cast<int32_t>(current->second - previous->second);
+    if (ts_span % seq_span != 0) return false;
+    const int64_t candidate = ts_span / seq_span;
+    if (!have_step) {
+      step = candidate;
+      have_step = true;
+    } else if (candidate != step) {
+      return false;
+    }
+  }
+  if (!have_step) return false;
+  const int64_t anchor_seq = upper == stamps.begin() ? upper->first : std::prev(upper == stamps.end() ? stamps.end() : upper)->first;
+  const uint32_t anchor_ts = stamps.at(anchor_seq);
+  out = anchor_ts + static_cast<uint32_t>(step * (seq - anchor_seq));
+  return true;
+}
+
+struct Attempt {
+  std::string technique;
+  double time = 0;
+  double delay = 0;
+  std::string basis;
+  bool late = false;
+};
+
+void finish_stream(StreamAcc& stream, const MediaSection* section, const std::map<uint32_t, uint32_t>& rtx_to_media,
+                   const std::vector<StoredRtp>& packets, const std::vector<NackMessage>& nacks,
+                   const MitigationOptions& options, MitigationReport& report) {
+  report.key = stream.key;
+  report.playout_window_s = options.playout_window_s;
+  report.opus_inband_fec = stream.opus_inband;
+  report.opus_inband_fec_counted = false;
+  report.flexfec_decoded = false;
+  if (section && section->nack) stream.nack_signaled = true;
+  if (stream.opus_inband) stream.opus_inband = true;
+
+  std::map<uint32_t, Unwrapper> unwrap;
+  for (StoredRtp& packet : const_cast<std::vector<StoredRtp>&>(packets)) {
+    if (packet.ssrc != stream.ssrc) continue;
+    if (packet.src_ip != stream.src_ip || packet.dst_ip != stream.dst_ip || packet.src_port != stream.src_port ||
+        packet.dst_port != stream.dst_port) {
+      continue;
+    }
+    packet.ext = unwrap[packet.ssrc].add(packet.seq);
+  }
+
+  auto payload_desc = [&](int pt) -> const PayloadDesc* {
+    if (!section) return nullptr;
+    const auto found = section->payloads.find(pt);
+    if (found == section->payloads.end()) return nullptr;
+    return &found->second;
+  };
+
+  std::vector<StoredRtp*> mine;
+  for (StoredRtp& packet : const_cast<std::vector<StoredRtp>&>(packets)) {
+    if (packet.ssrc != stream.ssrc || packet.dst_port != stream.dst_port || packet.src_ip != stream.src_ip ||
+        packet.dst_ip != stream.dst_ip || packet.src_port != stream.src_port) {
+      continue;
+    }
+    mine.push_back(&packet);
+  }
+
+  double origin = 0;
+  bool have_origin = false;
+  for (StoredRtp* packet : mine) {
+    const PayloadDesc* desc = payload_desc(packet->pt);
+    const Role role = desc ? desc->role : Role::Media;
+    if (role == Role::Rtx || role == Role::Ulpfec || role == Role::Flexfec) continue;
+    if (!have_origin || packet->time < origin) {
+      origin = packet->time;
+      have_origin = true;
+    }
+  }
+  auto normalized = [&](double time) { return have_origin ? time - origin : 0; };
+
+  for (StoredRtp* packet : mine) {
+    const PayloadDesc* desc = payload_desc(packet->pt);
+    const Role role = desc ? desc->role : Role::Media;
+    if (role == Role::Rtx || role == Role::Ulpfec || role == Role::Flexfec) {
+      if (role == Role::Flexfec) stream.saw_flexfec_packet = true;
+      if (role == Role::Ulpfec) {
+        stream.ulpfec_signaled = true;
+        FecCopy fec;
+        fec.time = packet->time;
+        if (parse_ulpfec_mask(packet->payload.data(), packet->payload.size(), fec.seqs)) stream.fecs.push_back(std::move(fec));
+      }
+      continue;
+    }
+    if (role == Role::Red) stream.red_signaled = true;
+    stream.media.push_back(packet);
+    stream.received_ext.insert(packet->ext);
+    stream.timestamp_of[packet->ext] = packet->timestamp;
+    if (role == Role::Red && !packet->payload.empty()) {
+      std::vector<RedBlock> blocks;
+      if (parse_red(packet->payload.data(), packet->payload.size(), blocks)) {
+        for (const RedBlock& block : blocks) {
+          if (block.primary) continue;
+          const PayloadDesc* inner = payload_desc(block.pt);
+          if (inner && inner->role == Role::Ulpfec) {
+            stream.ulpfec_signaled = true;
+            FecCopy fec;
+            fec.time = packet->time;
+            if (parse_ulpfec_mask(packet->payload.data() + block.offset, block.length, fec.seqs)) {
+              stream.fecs.push_back(std::move(fec));
+            }
+            continue;
+          }
+          RedCopy copy;
+          copy.time = packet->time;
+          copy.timestamp = packet->timestamp - block.timestamp_offset;
+          stream.reds.push_back(copy);
+        }
+      }
+    }
+  }
+  for (const StoredRtp* packet : mine) {
+    if (stream.received_ext.count(packet->ext)) continue;
+    const PayloadDesc* desc = payload_desc(packet->pt);
+    const Role role = desc ? desc->role : Role::Media;
+    if (role == Role::Ulpfec || role == Role::Flexfec || role == Role::Rtx) stream.received_ext.insert(packet->ext);
+  }
+
+  for (const NackMessage& message : nacks) {
+    if (message.media_ssrc != stream.ssrc) continue;
+    report.nack_packets++;
+    report.nack_requests += message.seqs.size();
+    stream.nacks.push_back(message);
+  }
+
+  auto sends_pt = [&](int pt) {
+    for (const StoredRtp* media : stream.media) {
+      if (media->pt == pt) return true;
+    }
+    return false;
+  };
+  for (const StoredRtp& packet : packets) {
+    if (packet.dst_port != stream.dst_port || packet.src_ip != stream.src_ip || packet.dst_ip != stream.dst_ip ||
+        packet.src_port != stream.src_port) {
+      continue;
+    }
+    const PayloadDesc* desc = payload_desc(packet.pt);
+    if (!desc || desc->role != Role::Rtx || packet.payload.size() < 2) continue;
+    const auto fid = rtx_to_media.find(packet.ssrc);
+    if (fid != rtx_to_media.end()) {
+      if (fid->second != stream.ssrc) continue;
+    } else if (desc->apt < 0 || !sends_pt(desc->apt)) {
+      continue;
+    }
+    stream.rtx_signaled = true;
+    report.rtx_received++;
+    RtxCopy copy;
+    copy.time = packet.time;
+    copy.osn = static_cast<uint16_t>((packet.payload[0] << 8) | packet.payload[1]);
+    stream.rtxs.push_back(copy);
+  }
+
+  if (section) {
+    for (const auto& item : section->payloads) {
+      if (item.second.role == Role::Rtx) stream.rtx_signaled = true;
+      if (item.second.role == Role::Red) stream.red_signaled = true;
+      if (item.second.role == Role::Ulpfec) stream.ulpfec_signaled = true;
+      if (item.second.role == Role::Flexfec) stream.flexfec_signaled = true;
+      if (item.second.opus && item.second.useinbandfec) stream.opus_inband = true;
+    }
+    if (!section->fec_fr.empty()) stream.flexfec_signaled = true;
+  }
+  if (stream.saw_flexfec_packet) stream.flexfec_signaled = true;
+
+  report.media_packets = stream.media.size();
+  report.opus_inband_fec = stream.opus_inband;
+  report.nack = stream.nack_signaled || report.nack_packets > 0;
+  report.rtx = stream.rtx_signaled || report.rtx_received > 0;
+  report.red = stream.red_signaled;
+  report.ulpfec = stream.ulpfec_signaled;
+  report.flexfec = stream.flexfec_signaled;
+
+  if (stream.media.empty()) {
+    report.residual_lost = 0;
+    report.series.push_back({0, 0, 0});
+    return;
+  }
+
+  int64_t min_ext = stream.media.front()->ext;
+  int64_t max_ext = min_ext;
+  for (const StoredRtp* packet : stream.media) {
+    min_ext = std::min(min_ext, packet->ext);
+    max_ext = std::max(max_ext, packet->ext);
+  }
+  std::set<int64_t> wire;
+  for (int64_t seq = min_ext; seq <= max_ext; ++seq) {
+    if (!stream.received_ext.count(seq)) wire.insert(seq);
+  }
+  report.wire_lost = wire.size();
+
+  std::map<int64_t, double> observed;
+  if (!stream.media.empty()) {
+    int64_t previous = stream.media.front()->ext;
+    for (size_t i = 1; i < stream.media.size(); ++i) {
+      const int64_t ext = stream.media[i]->ext;
+      if (ext > previous + 1) {
+        for (int64_t seq = previous + 1; seq < ext; ++seq) {
+          if (wire.count(seq)) observed[seq] = stream.media[i]->time;
+        }
+      }
+      previous = ext;
+    }
+  }
+
+  const int64_t hint = (min_ext + max_ext) / 2;
+  std::map<int64_t, std::vector<Attempt>> attempts;
+  for (const RtxCopy& copy : stream.rtxs) {
+    const int64_t ext = align_seq(copy.osn, hint);
+    if (!wire.count(ext)) continue;
+    const auto seen = observed.find(ext);
+    const double loss_time = seen == observed.end() ? copy.time : seen->second;
+    double nack_time = 0;
+    bool have_nack = false;
+    for (const NackMessage& message : stream.nacks) {
+      for (uint16_t seq : message.seqs) {
+        if (seq == copy.osn) {
+          if (!have_nack || message.time < nack_time) nack_time = message.time;
+          have_nack = true;
+        }
+      }
+    }
+    Attempt attempt;
+    attempt.technique = "rtx";
+    attempt.time = copy.time;
+    attempt.basis = have_nack ? "nack" : "loss";
+    const double reference = have_nack ? nack_time : loss_time;
+    attempt.delay = copy.time - reference;
+    attempt.late = attempt.delay > options.playout_window_s + 1e-6;
+    attempts[ext].push_back(attempt);
+    report.rtx_delays_s.push_back(attempt.delay);
+  }
+
+  for (int64_t ext : wire) {
+    uint32_t timestamp = 0;
+    if (!infer_timestamp(stream.timestamp_of, ext, timestamp)) continue;
+    for (const RedCopy& copy : stream.reds) {
+      if (copy.timestamp != timestamp) continue;
+      const double loss_time = observed.count(ext) ? observed[ext] : copy.time;
+      Attempt attempt;
+      attempt.technique = "red";
+      attempt.time = copy.time;
+      attempt.basis = "loss";
+      attempt.delay = copy.time - loss_time;
+      attempt.late = attempt.delay > options.playout_window_s + 1e-6;
+      attempts[ext].push_back(attempt);
+    }
+  }
+
+  for (const FecCopy& fec : stream.fecs) {
+    int missing = 0;
+    int64_t missing_ext = 0;
+    bool blocked = false;
+    for (uint16_t raw : fec.seqs) {
+      bool lost = false;
+      for (int64_t ext : wire) {
+        if (same_raw(ext, raw)) {
+          lost = true;
+          missing++;
+          missing_ext = ext;
+          break;
+        }
+      }
+      if (lost) continue;
+      bool received = false;
+      for (int64_t ext : stream.received_ext) {
+        if (same_raw(ext, raw)) {
+          received = true;
+          break;
+        }
+      }
+      if (!received) blocked = true;
+    }
+    if (blocked || missing != 1 || !wire.count(missing_ext)) continue;
+    const double loss_time = observed.count(missing_ext) ? observed[missing_ext] : fec.time;
+    Attempt attempt;
+    attempt.technique = "fec";
+    attempt.time = fec.time;
+    attempt.basis = "loss";
+    double nack_time = 0;
+    bool have_nack = false;
+    for (const NackMessage& message : stream.nacks) {
+      for (uint16_t seq : message.seqs) {
+        if (same_raw(missing_ext, seq)) {
+          if (!have_nack || message.time < nack_time) nack_time = message.time;
+          have_nack = true;
+        }
+      }
+    }
+    if (have_nack) {
+      attempt.basis = "nack";
+      attempt.delay = fec.time - nack_time;
+    } else {
+      attempt.delay = fec.time - loss_time;
+    }
+    attempt.late = attempt.delay > options.playout_window_s + 1e-6;
+    attempts[missing_ext].push_back(attempt);
+  }
+
+  std::map<int64_t, Attempt> credited;
+  for (auto& item : attempts) {
+    std::sort(item.second.begin(), item.second.end(), [](const Attempt& left, const Attempt& right) {
+      if (left.late != right.late) return !left.late;
+      return left.time < right.time;
+    });
+    const Attempt* chosen = nullptr;
+    for (const Attempt& attempt : item.second) {
+      if (!attempt.late) {
+        chosen = &attempt;
+        break;
+      }
+    }
+    if (!chosen && !item.second.empty()) chosen = &item.second.front();
+    if (chosen) credited[item.first] = *chosen;
+  }
+
+  for (int64_t ext : wire) {
+    MitigationLoss loss;
+    loss.seq = static_cast<int>(static_cast<uint16_t>(ext));
+    loss.loss_time_s = observed.count(ext) ? normalized(observed[ext]) : 0;
+    double nack_abs = 0;
+    for (const NackMessage& message : stream.nacks) {
+      for (uint16_t seq : message.seqs) {
+        if (!same_raw(ext, seq)) continue;
+        if (!loss.have_nack || message.time < nack_abs) nack_abs = message.time;
+        loss.have_nack = true;
+      }
+    }
+    if (loss.have_nack) loss.nack_time_s = normalized(nack_abs);
+    const auto found = credited.find(ext);
+    if (found != credited.end()) {
+      loss.have_recovery = true;
+      loss.recovery_time_s = normalized(found->second.time);
+      loss.technique = found->second.technique;
+      loss.basis = found->second.basis;
+      loss.delay_s = found->second.delay;
+      loss.late = found->second.late;
+      loss.in_time = !found->second.late;
+      if (loss.in_time) {
+        report.recovered++;
+        if (loss.technique == "rtx") report.recovered_rtx++;
+        else if (loss.technique == "red") report.recovered_red++;
+        else if (loss.technique == "fec") report.recovered_fec++;
+      } else {
+        report.late_recoveries++;
+      }
+      MitigationRecovery marker;
+      marker.t = loss.recovery_time_s;
+      marker.seq = loss.seq;
+      marker.technique = loss.technique;
+      marker.delay_s = loss.delay_s;
+      marker.basis = loss.basis;
+      marker.late = loss.late;
+      report.recoveries.push_back(marker);
+    }
+    report.losses.push_back(loss);
+  }
+  report.residual_lost = report.wire_lost - report.recovered;
+
+  if (!stream.media.empty()) {
+    int64_t previous = stream.media.front()->ext;
+    double previous_time = normalized(stream.media.front()->time);
+    for (size_t i = 1; i < stream.media.size(); ++i) {
+      const int64_t ext = stream.media[i]->ext;
+      const double time = normalized(stream.media[i]->time);
+      if (ext > previous + 1) {
+        MitigationGap gap;
+        gap.prev_t = previous_time;
+        gap.t = time;
+        for (int64_t seq = previous + 1; seq < ext; ++seq) {
+          if (!wire.count(seq)) continue;
+          gap.lost++;
+          const auto found = credited.find(seq);
+          if (found != credited.end() && !found->second.late) gap.recovered++;
+          else if (found != credited.end() && found->second.late) gap.late++;
+        }
+        gap.residual = gap.lost - gap.recovered;
+        if (gap.lost > 0) report.gaps.push_back(gap);
+      }
+      previous = ext;
+      previous_time = time;
+    }
+  }
+
+  struct Change {
+    double t;
+    int wire_delta;
+    int residual_delta;
+  };
+  std::vector<Change> changes;
+  for (const MitigationLoss& loss : report.losses) {
+    changes.push_back({loss.loss_time_s, 1, 1});
+    if (loss.in_time) changes.push_back({loss.recovery_time_s, 0, -1});
+  }
+  std::sort(changes.begin(), changes.end(), [](const Change& left, const Change& right) {
+    if (left.t != right.t) return left.t < right.t;
+    return left.wire_delta > right.wire_delta;
+  });
+  report.series.push_back({0, 0, 0});
+  int wire_now = 0;
+  int residual_now = 0;
+  for (size_t i = 0; i < changes.size();) {
+    const double time = changes[i].t;
+    while (i < changes.size() && changes[i].t == time) {
+      wire_now += changes[i].wire_delta;
+      residual_now += changes[i].residual_delta;
+      ++i;
+    }
+    report.series.push_back({time, static_cast<uint32_t>(std::max(wire_now, 0)),
+                              static_cast<uint32_t>(std::max(residual_now, 0))});
+  }
+
+  std::ostringstream window;
+  window << std::fixed << std::setprecision(0) << (options.playout_window_s * 1000.0);
+  if (report.flexfec) {
+    report.notes.push_back(
+        "FlexFEC is detected from SDP or from flexfec packets. Its protection mask is not decoded, so FlexFEC packets are not counted as recovered.");
+  }
+  if (report.opus_inband_fec) {
+    report.notes.push_back(
+        "Opus in-band FEC is signaled by useinbandfec=1. The LBRR flag sits inside the SILK frame, not in the TOC byte, so packets recovered by Opus in-band FEC are not counted.");
+  }
+  if (report.ulpfec) {
+    report.notes.push_back(
+        "ULPFEC counts a lost media packet when one FEC packet's mask covers it and every other sequence in that mask was received. Several FEC packets are not solved as a group.");
+  }
+  if (report.nack || report.rtx || report.red || report.ulpfec || report.flexfec || report.opus_inband_fec || report.wire_lost) {
+    report.notes.push_back(
+        "A recovery is late when it arrives more than " + window.str() +
+        " ms after the NACK that named the sequence, or after the media packet that revealed the loss when no NACK named it. The window is an approximation of playout for audio and video, not a measured jitter buffer.");
+  }
+
+  std::ostringstream csv;
+  csv << "Stream Key, Sequence, Loss Time (s), NACK Time (s), Recovery Time (s), Technique, Delay (s), Delay Basis, Late\n";
+  for (const MitigationLoss& loss : report.losses) {
+    csv << report.key << ", " << loss.seq << ", " << format_fixed(loss.loss_time_s) << ", ";
+    if (loss.have_nack) csv << format_fixed(loss.nack_time_s);
+    csv << ", ";
+    if (loss.have_recovery) csv << format_fixed(loss.recovery_time_s);
+    csv << ", " << loss.technique << ", ";
+    if (loss.have_recovery) csv << format_fixed(loss.delay_s);
+    csv << ", " << loss.basis << ", " << (loss.late ? 1 : 0) << "\n";
+  }
+  report.csv = csv.str();
+}
+
+std::string csv_header() {
+  return "Stream Key, Sequence, Loss Time (s), NACK Time (s), Recovery Time (s), Technique, Delay (s), Delay Basis, Late\n";
+}
+
+}  // namespace
+
+std::vector<MitigationReport> analyze_mitigation(const uint8_t* data, size_t size,
+                                                 const std::vector<std::string>& stream_keys,
+                                                 const MitigationOptions& options, std::string& error) {
+  std::vector<MitigationReport> reports;
+  error.clear();
+  global_options_.ignore_sip_sdp_ = false;
+  global_options_.ignore_port_rules_ = false;
+  if (data == nullptr && size != 0) {
+    error = "cannot read capture";
+    return reports;
+  }
+
+  std::map<std::string, MediaSection> sections;
+  std::vector<StoredRtp> packets;
+  std::vector<NackMessage> nacks;
+  const bool read = read_capture_buffer(data, size, [&](const CapturePacketView& view) {
+    if (!error.empty() || !supported_link(view.link_type)) {
+      if (!supported_link(view.link_type) && error.empty()) {
+        error = "unsupported link-layer type " + std::to_string(view.link_type);
+      }
+      return;
+    }
+    auto parsed = std::make_shared<packet>(const_cast<uint8_t*>(view.data), view.size, 0, view.link_type);
+    if (auto sip = parsed->session_initiation_protocol()) {
+      if (sip->has_sdp()) {
+        try {
+          parse_sdp(sip->sip_sdp(), sections);
+        } catch (...) {
+        }
+      }
+    }
+    auto udp = parsed->user_datagram_protocol();
+    auto ip = parsed->internet_protocol();
+    if (!udp || !ip) return;
+    size_t payload_size = 0;
+    const uint8_t* payload = udp_payload(parsed, payload_size);
+    if (!payload || payload_size < 2) return;
+    if (is_stun(payload, payload_size) || is_dtls(payload, payload_size)) return;
+    const uint8_t version = static_cast<uint8_t>(payload[0] >> 6);
+    if (version != 2) return;
+    const uint8_t second = payload[1];
+    const bool rtcp = second == 192 || second == 193 || second == 195 || (second >= 200 && second <= 207);
+    if (rtcp) {
+      parse_nack_packet(payload, payload_size, view.timestamp_seconds, nacks);
+      return;
+    }
+    auto rtp = parsed->realtime_transport_protocol();
+    if (!rtp || rtp->version() != 2) return;
+    StoredRtp stored;
+    stored.time = view.timestamp_seconds;
+    stored.src_ip = ip->ip_address_src();
+    stored.dst_ip = ip->ip_address_dst();
+    stored.src_port = udp->port_src();
+    stored.dst_port = udp->port_dst();
+    try {
+      stored.pt = std::stoi(rtp->payload_type());
+      stored.ssrc = static_cast<uint32_t>(std::stoul(rtp->ssrc(), nullptr, 16));
+    } catch (...) {
+      return;
+    }
+    stored.seq = rtp->seq_num();
+    stored.timestamp = rtp->timestamp();
+    if (rtp->payload() && rtp->payload_size() > 0) {
+      stored.payload.assign(rtp->payload(), rtp->payload() + rtp->payload_size());
+    }
+    packets.push_back(std::move(stored));
+  }, error);
+  if (!read || !error.empty()) {
+    if (error.empty()) error = "cannot read capture";
+    return {};
+  }
+
+  std::map<uint32_t, uint32_t> rtx_to_media;
+  for (const auto& item : sections) {
+    for (const auto& fid : item.second.fid) rtx_to_media[fid.second] = fid.first;
+  }
+
+  std::map<std::string, StreamAcc> by_key;
+  for (const std::string& key : stream_keys) {
+    StreamAcc& stream = by_key[key];
+    stream.key = key;
+  }
+  for (const StoredRtp& packet : packets) {
+    const std::string key = make_rtp_stream_key(packet.src_ip, std::stoi(packet.src_port), packet.dst_ip,
+                                                std::stoi(packet.dst_port), format_ssrc(packet.ssrc));
+    const auto found = by_key.find(key);
+    if (found == by_key.end()) continue;
+    found->second.seen = true;
+    found->second.ssrc = packet.ssrc;
+    found->second.dst_port = packet.dst_port;
+    found->second.src_ip = packet.src_ip;
+    found->second.dst_ip = packet.dst_ip;
+    found->second.src_port = packet.src_port;
+    const auto section = sections.find(packet.dst_port);
+    if (section != sections.end()) {
+      const auto desc = section->second.payloads.find(packet.pt);
+      if (desc != section->second.payloads.end() && desc->second.opus && desc->second.useinbandfec) {
+        found->second.opus_inband = true;
+      }
+      for (const auto& item : section->second.payloads) {
+        if (item.second.opus && item.second.useinbandfec) found->second.opus_inband = true;
+      }
+    }
+  }
+
+  for (const std::string& key : stream_keys) {
+    StreamAcc& stream = by_key[key];
+    const MediaSection* section = nullptr;
+    const auto found = sections.find(stream.dst_port);
+    if (found != sections.end()) section = &found->second;
+    MitigationReport report;
+    if (stream.seen) finish_stream(stream, section, rtx_to_media, packets, nacks, options, report);
+    else {
+      report.key = key;
+      report.playout_window_s = options.playout_window_s;
+      report.series.push_back({0, 0, 0});
+      report.csv = csv_header();
+    }
+    if (report.csv.empty()) report.csv = csv_header();
+    reports.push_back(std::move(report));
+  }
+  return reports;
+}
+
+std::string mitigation_report_json(const MitigationReport& report) {
+  std::ostringstream out;
+  out << std::fixed << std::setprecision(6);
+  out << "{\"playout_window_s\":" << format_fixed(report.playout_window_s);
+  out << ",\"nack\":" << (report.nack ? "true" : "false");
+  out << ",\"rtx\":" << (report.rtx ? "true" : "false");
+  out << ",\"red\":" << (report.red ? "true" : "false");
+  out << ",\"ulpfec\":" << (report.ulpfec ? "true" : "false");
+  out << ",\"flexfec\":" << (report.flexfec ? "true" : "false");
+  out << ",\"flexfec_decoded\":" << (report.flexfec_decoded ? "true" : "false");
+  out << ",\"opus_inband_fec\":" << (report.opus_inband_fec ? "true" : "false");
+  out << ",\"opus_inband_fec_counted\":" << (report.opus_inband_fec_counted ? "true" : "false");
+  out << ",\"media_packets\":" << report.media_packets;
+  out << ",\"wire_lost\":" << report.wire_lost;
+  out << ",\"nack_packets\":" << report.nack_packets;
+  out << ",\"nack_requests\":" << report.nack_requests;
+  out << ",\"rtx_received\":" << report.rtx_received;
+  out << ",\"recovered_rtx\":" << report.recovered_rtx;
+  out << ",\"recovered_red\":" << report.recovered_red;
+  out << ",\"recovered_fec\":" << report.recovered_fec;
+  out << ",\"recovered\":" << report.recovered;
+  out << ",\"late_recoveries\":" << report.late_recoveries;
+  out << ",\"residual_lost\":" << report.residual_lost;
+  out << ",\"notes\":[";
+  for (size_t i = 0; i < report.notes.size(); ++i) {
+    if (i) out << ",";
+    out << json_escape(report.notes[i]);
+  }
+  out << "],\"series\":[";
+  for (size_t i = 0; i < report.series.size(); ++i) {
+    if (i) out << ",";
+    out << "{\"t\":" << format_fixed(report.series[i].t) << ",\"wire\":" << report.series[i].wire
+        << ",\"residual\":" << report.series[i].residual << "}";
+  }
+  out << "],\"recoveries\":[";
+  for (size_t i = 0; i < report.recoveries.size(); ++i) {
+    if (i) out << ",";
+    const MitigationRecovery& item = report.recoveries[i];
+    out << "{\"t\":" << format_fixed(item.t) << ",\"seq\":" << item.seq << ",\"technique\":" << json_escape(item.technique)
+        << ",\"delay_s\":" << format_fixed(item.delay_s) << ",\"basis\":" << json_escape(item.basis)
+        << ",\"late\":" << (item.late ? "true" : "false") << "}";
+  }
+  out << "],\"rtx_delays_s\":[";
+  for (size_t i = 0; i < report.rtx_delays_s.size(); ++i) {
+    if (i) out << ",";
+    out << format_fixed(report.rtx_delays_s[i]);
+  }
+  out << "],\"gaps\":[";
+  for (size_t i = 0; i < report.gaps.size(); ++i) {
+    if (i) out << ",";
+    const MitigationGap& gap = report.gaps[i];
+    out << "{\"prev_t\":" << format_fixed(gap.prev_t) << ",\"t\":" << format_fixed(gap.t) << ",\"lost\":" << gap.lost
+        << ",\"recovered\":" << gap.recovered << ",\"late\":" << gap.late << ",\"residual\":" << gap.residual << "}";
+  }
+  out << "]}";
+  return out.str();
+}
+
+std::string mitigation_reports_json(const std::vector<MitigationReport>& reports) {
+  std::ostringstream out;
+  out << "{\"streams\":[";
+  for (size_t i = 0; i < reports.size(); ++i) {
+    if (i) out << ",";
+    out << "{\"key\":" << json_escape(reports[i].key) << ",\"mitigation\":" << mitigation_report_json(reports[i]) << "}";
+  }
+  out << "]}";
+  return out.str();
+}
+
+std::string mitigation_reports_csv(const std::vector<MitigationReport>& reports) {
+  std::ostringstream out;
+  out << "Stream Key, Sequence, Loss Time (s), NACK Time (s), Recovery Time (s), Technique, Delay (s), Delay Basis, Late\n";
+  for (const MitigationReport& report : reports) {
+    const std::string& csv = report.csv;
+    const size_t newline = csv.find('\n');
+    if (newline == std::string::npos) continue;
+    out << csv.substr(newline + 1);
+  }
+  return out.str();
+}

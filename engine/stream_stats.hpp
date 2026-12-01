@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mitigation.hpp"
 #include "process.hpp"
 
 #include <cstdint>
@@ -45,6 +46,7 @@ struct StreamSummary {
   std::vector<uint8_t> wav;
   int wav_sample_rate = 0;
   int wav_channels = 0;
+  MitigationReport mitigation;
 };
 
 struct MemoryProcessResult {

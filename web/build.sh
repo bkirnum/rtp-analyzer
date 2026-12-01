@@ -15,7 +15,7 @@ em++ -std=c++20 -O2 \
   -DRTP_ANALYZER_NO_LIBPCAP \
   -I engine -I engine/wasm -I "$prefix/include" \
   engine/detect.cpp engine/Packet.cpp engine/Options.cpp engine/pcap_file.cpp \
-  engine/selection.cpp engine/stream_stats.cpp engine/audio_decode.cpp \
+  engine/selection.cpp engine/stream_stats.cpp engine/audio_decode.cpp engine/mitigation.cpp \
   web/detect_wasm.cpp \
   "$prefix/lib/libavcodec.a" \
   "$prefix/lib/libswresample.a" \

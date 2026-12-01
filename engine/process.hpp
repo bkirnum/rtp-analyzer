@@ -19,6 +19,9 @@ struct ProcessRequest {
   std::string capture_path;
   std::string output_directory;
   std::vector<StreamSelection> streams;
+  // A recovery later than this is counted as late. 200 ms approximates a
+  // playout buffer for audio and video. rtp_process --playout-ms overrides it.
+  double playout_window_s = 0.2;
 };
 
 struct StreamProcessStatus {

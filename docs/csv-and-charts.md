@@ -229,10 +229,48 @@ The browser process result is one object with `error` and `streams`. `rtp_proces
 | payload_name, payload_base64 | Raw RTP payloads concatenated. |
 | decode_status, decode_message | `ok`, or the reason audio was not decoded. EVS and EVRC report that decoding is not supported yet. |
 | wav_name, wav_sample_rate, wav_channels, wav_base64 | The browser WAV, when decode succeeded. |
+| mitigation | Loss-mitigation report. See [Loss mitigation](#loss-mitigation). Absent only on a build from before this report existed. |
+| mitigation_csv | The per-loss table for this stream, including its header. The browser offers it as a separate download. |
+
+## Loss mitigation
+
+The per-packet CSV columns above do not change. Recovery is a separate report so older readers of those columns keep working.
+
+`rtp_process` writes two extra files in the output directory:
+
+- `mitigation.json` — one object per selected stream.
+- `mitigation.csv` — one row per sequence lost on the wire. This is not a per-packet media CSV. Its header is `Stream Key, Sequence, Loss Time (s), NACK Time (s), Recovery Time (s), Technique, Delay (s), Delay Basis, Late`.
+
+The browser process JSON puts the same object on `mitigation` and the same table on `mitigation_csv`. The stream summary shows the counts. The **Mitigation** chart reads `mitigation`, not a new CSV column.
+
+`--playout-ms` sets the lateness window (default 200). The browser always uses 200 ms. A recovery is late when its delay is greater than that window. Delay is measured from the Generic NACK that named the sequence, when one was seen, otherwise from the media packet that revealed the gap. The window is an approximation of a playout buffer for audio and video. It is not a measured jitter-buffer deadline.
+
+Wire loss is a media sequence number inside the span of media packets that never arrives as RTP on that SSRC. RTX, ULPFEC, and FlexFEC packets do not fill that hole. A packet recovered in time is credited to the earliest technique. Residual loss is wire loss minus those in-time recoveries. A late recovery stays in the residual count and is also counted in `late_recoveries`.
+
+| Field | Meaning |
+| --- | --- |
+| nack, rtx, red, ulpfec | True when SDP signaled the technique or a matching packet was seen. `nack` is `a=rtcp-fb` with a `nack` token, or a Generic NACK (RTPFB FMT=1) whose media SSRC is this stream. |
+| flexfec | True when SDP names `flexfec` or `flexfec-03`, or a packet uses that payload type. `flexfec_decoded` is false. Masks are not decoded, so FlexFEC is not counted as recovered. |
+| opus_inband_fec | True when an Opus fmtp in the same media section has `useinbandfec=1`. `opus_inband_fec_counted` is false. The LBRR flag is inside the SILK frame, not the TOC byte, so those packets are not counted. |
+| media_packets | Primary media packets, including RED packets. RTX and FEC payload types are not in this count. |
+| wire_lost | Media sequence numbers missing on the wire. |
+| nack_packets | RTCP packets that carry a Generic NACK for this SSRC. |
+| nack_requests | Sequence numbers named by those NACKs. The PID counts as one, and each set bit in the BLP counts as one (RFC 4585: the least significant bit is the packet after the PID). Repeats are counted again. |
+| rtx_received | RTX packets for this stream. The original sequence is the first two bytes of the RTX payload. The RTX SSRC comes from `a=ssrc-group:FID` (media SSRC, then RTX SSRC) or, without that group, from the RTX payload type's `apt` on the same 4-tuple. |
+| recovered_rtx, recovered_red, recovered_fec, recovered | Lost sequences recovered in time. RED (RFC 2198) matches a redundant block's timestamp to the missing packet. ULPFEC (RFC 5109) counts a loss when one FEC packet's mask covers it and every other sequence in that mask arrived. Several FEC packets are not solved as a group. |
+| late_recoveries | Lost sequences whose only recovery arrived after the playout window. |
+| residual_lost | `wire_lost` minus `recovered`. With no mitigation this equals `wire_lost`. |
+| series | Cumulative wire loss and residual loss at each change, in the same capture-time zero as the CSV. |
+| recoveries | One marker per credited recovery: time, sequence, `rtx` / `red` / `fec`, delay, `nack` or `loss`, and `late`. |
+| rtx_delays_s | Delay of every RTX packet that names a lost sequence, including late ones and ones that were not the credited technique. |
+| gaps | One row per media sequence gap that contains wire loss: `prev_t`, `t` (the packet that revealed the gap), `lost`, `recovered`, `late`, `residual`. The loss-burst list uses `t` to say how much of a burst was recovered. |
+| notes | Limits that apply to this stream, including the playout approximation and any detected-only technique. |
+
+An invented 20 ms stream loses sequences 13 and 14. A Generic NACK names both. RTX for 13 arrives 40 ms after the NACK, and RTX for 14 arrives 300 ms after it. With the default 200 ms window the report is wire loss 2, recovered by RTX 1, late 1, residual 1. Shortening the window with `--playout-ms 10` makes the 40 ms RTX late as well, so residual loss is 2.
 
 ## Charts
 
-After **Process**, each audio or video stream has an event list and three tabs. The list is congestion events and loss bursts, computed in the browser from the shared CSV columns. The engine and the CSV do not change. The tabs read those same columns by header name. A stream with no CSV rows shows "This stream has no per-packet CSV to chart." Shaded windows are explained in [Congestion and loss highlights](#congestion-and-loss-highlights).
+After **Process**, each audio or video stream has an event list and four tabs. The list is congestion events and loss bursts, computed in the browser from the shared CSV columns, plus how much of each burst the mitigation report recovered. The per-packet CSV columns do not change. The first three tabs read those columns by header name. The Mitigation tab reads the `mitigation` object. A stream with no CSV rows shows "This stream has no per-packet CSV to chart." Shaded windows are explained in [Congestion and loss highlights](#congestion-and-loss-highlights).
 
 The chart clock is `clock_rate` when that value is at least 1000 Hz. Opus with no clock still uses 48 kHz. Otherwise the chart takes a ratio from a CSV row that has both an RTP time delta and a timestamp delta, and if that is missing it uses 90 kHz for video and 8 kHz for audio.
 
@@ -322,6 +360,8 @@ A **Sequence Gap** above 1 loses `gap − 1` packets. That is the same rule as t
 
 A cluster is listed when it loses at least 2 packets. That can be one gap of 3 or more, or several smaller gaps close together. One isolated lost packet stays a red stem and is not a burst. Burst length is the number of lost packets. The count is the number of gaps in the cluster. The window starts at the packet before the first gap and ends at the last gap's packet.
 
+When the stream has a mitigation report, each loss-burst row adds how many of those packets were recovered in time and how many remain. The summary line adds `burst packets recovered N of M, residual R`. A gap counts toward the burst when the packet that revealed it falls inside the burst window. That is the same window as the red band. An invented burst of 2 lost packets with 1 RTX recovery in time reads `recovered 1 · residual 1` on the row and `burst packets recovered 1 of 2, residual 1` on the summary.
+
 #### Reading the summary
 
 When nothing is listed the line is "No congestion events or loss bursts." If there are bursts and no congestion window, the line starts with "No congestion events" and leaves out the duration and the peaks.
@@ -346,6 +386,18 @@ Invented 20 ms PCMU, 60 received packets. The packet at index 20 arrives 140 ms 
 The wheel zooms both axes around the cursor. Wheel up narrows the range. Wheel down widens it, by a factor of 1.15 each step. Drag pans. Double-click the plot, or press **Reset view**, to fit all of the data again. Clicking an event in the list zooms to that window; the details are in the highlights section above.
 
 Hover snaps to the nearest point. The tip shows the capture time, each series at that time, and a note when the point has one: lost count, duplicate sequence, out-of-order sequence, or the number of packets in a video frame. On a line, the hit area is wide in time and the tip includes every series that has a point at that x. On stems and markers, the pointer has to be near the point.
+
+### Mitigation
+
+Tab **Mitigation**. Audio and video.
+
+This tab reads the [loss-mitigation report](#loss-mitigation), not a column of the per-packet CSV. The summary repeats wire loss, residual loss, recoveries by RTX, RED, and FEC, late recoveries, NACK requests, and, when a listed loss burst overlaps the report, how much of that burst was recovered.
+
+**Loss.** The red line is cumulative packets lost on the wire. The green line is cumulative residual loss after recoveries that arrived inside the playout window. A marker sits on the red line at the capture time of a recovery. Blue is RTX, purple is RED, teal is FEC, and grey is a recovery that arrived too late to be counted. Amber and red bands are the same congestion events and loss bursts as the other charts. Hover a marker for the sequence, the delay, and whether the delay was measured from a NACK or from the packet that revealed the loss.
+
+**RTX delay.** Stems are a 20 ms histogram of `rtx_delays_s`. The dashed vertical line is the playout window, 200 ms unless `rtp_process --playout-ms` changed it. Stems to the left of the line arrived in time. Stems on or to the right of it are late. A stream with no RTX for a lost sequence is an empty histogram with the window still drawn.
+
+FlexFEC and Opus in-band FEC do not add markers. The caption repeats the report notes that say why.
 
 ## Adding a chart
 
@@ -381,7 +433,7 @@ RtpCharts.registerChart({
 
 `samples[]` comes from the CSV, one object per row that has both normalized times. The fields are `index`, `captureS`, `rtpS`, `seqGap`, `interarrivalS`, `timestamp`, `timestampDelta`, `rtpDeltaS`, `marker`, `sequence`, `payloadSize`, `bitrateKbps`, and, on a clear Opus CSV, `opusMode`, `opusBandwidth`, `opusSampleRateHz`, `opusFrameDurationMs`, `opusChannels`. Numeric cells are numbers. A cell that is not a number, such as Opus Coding Mode, stays text.
 
-A plot series `kind` is `"line"` (the default), `"markers"`, or `"stems"`. Set `dash` to a pattern such as `[5, 4]` for a dashed line. A point is `{x, y, note}`. Guides are `{type: "identity"}` for the y = x line and `{type: "horizontal", y, label}` for a horizontal line. Bands are `{x0, x1, color, swatch, label, kind}` and shade that capture-time span on the plot. `color` is the translucent fill. `swatch` is the solid color used in the legend. The built-in charts set bands from `detectEvents`.
+A plot series `kind` is `"line"` (the default), `"markers"`, or `"stems"`. Set `dash` to a pattern such as `[5, 4]` for a dashed line. A point is `{x, y, note}`. Guides are `{type: "identity"}` for the y = x line, `{type: "horizontal", y, label}` for a horizontal line, and `{type: "vertical", x, label}` for a vertical line. Bands are `{x0, x1, color, swatch, label, kind}` and shade that capture-time span on the plot. `color` is the translucent fill. `swatch` is the solid color used in the legend. The built-in charts set bands from `detectEvents`.
 
 Set `modes` to `[{id, label, plots}]` when one chart has more than one view. The jitter chart does this for video frames. The mode buttons show when there are two or more modes. Set `focus` to `{x0, x1}` to open the chart zoomed to that span. The event list does this when a row is clicked.
 

@@ -82,6 +82,67 @@ function audioCsv(rows) {
   return lines.join("\n") + "\n";
 }
 
+test("mitigation chart marks recoveries and splits a loss burst", () => {
+  const csv = audioCsv([
+    { ts: 0, seq: 10, capture: 0, rtp: 0, dt: 0, rtpDelta: 0, tsDelta: 0, gap: 0 },
+    { ts: 160, seq: 11, capture: 0.02, rtp: 0.02, dt: 0.02, rtpDelta: 0.02, tsDelta: 160, gap: 1 },
+    { ts: 640, seq: 14, capture: 0.06, rtp: 0.06, dt: 0.04, rtpDelta: 0.04, tsDelta: 480, gap: 3 },
+  ]);
+  const stream = {
+    codec: "PCMU/8000",
+    media_kind: "audio",
+    clock_rate: 8000,
+    csv: csv,
+    mitigation: {
+      playout_window_s: 0.2,
+      wire_lost: 2,
+      residual_lost: 1,
+      recovered_rtx: 1,
+      recovered_red: 0,
+      recovered_fec: 0,
+      late_recoveries: 1,
+      nack_requests: 2,
+      series: [
+        { t: 0, wire: 0, residual: 0 },
+        { t: 0.06, wire: 2, residual: 2 },
+        { t: 0.1, wire: 2, residual: 1 },
+      ],
+      recoveries: [
+        { t: 0.1, seq: 12, technique: "rtx", delay_s: 0.04, basis: "nack", late: false },
+        { t: 0.4, seq: 13, technique: "rtx", delay_s: 0.34, basis: "nack", late: true },
+      ],
+      rtx_delays_s: [0.04, 0.34],
+      gaps: [{ prev_t: 0.02, t: 0.06, lost: 2, recovered: 1, late: 1, residual: 1 }],
+      notes: ["FlexFEC is detected from SDP or from flexfec packets."],
+    },
+  };
+  const parsed = charts.parseStreamCsv(csv);
+  const detected = charts.detectEvents(stream, parsed.samples);
+  assert.strictEqual(detected.loss.length, 1);
+  assert.deepStrictEqual(charts.lossRecoveryForEvent(detected.loss[0], stream.mitigation), {
+    lost: 2, recovered: 1, residual: 1, late: 1,
+  });
+  assert.strictEqual(charts.lossRecoveryForEvent(detected.loss[0], null), null);
+  const built = charts.chartsFor(stream).find((item) => item.id === "mitigation").build(stream, parsed.samples);
+  assert.ok(built.summary.indexOf("Wire loss 2") !== -1);
+  assert.ok(built.summary.indexOf("residual 1") !== -1);
+  assert.ok(built.summary.indexOf("burst packets recovered 1 of 2") !== -1);
+  const loss = built.modes.find((mode) => mode.id === "loss").plots[0];
+  assert.strictEqual(loss.series.find((series) => series.name === "RTX").points.length, 1);
+  assert.strictEqual(loss.series.find((series) => series.name === "Late").points.length, 1);
+  assert.ok(loss.bands.some((band) => band.kind === "loss"));
+  const delay = built.modes.find((mode) => mode.id === "rtx-delay").plots[0];
+  assert.strictEqual(delay.guides[0].type, "vertical");
+  assert.strictEqual(delay.guides[0].x, 200);
+  assert.ok(delay.series[0].points.some((point) => point.x < 200 && point.y === 1));
+  assert.ok(delay.series[0].points.some((point) => point.x >= 200 && point.y === 1));
+  const bare = charts.chartsFor({ media_kind: "audio" }).find((item) => item.id === "mitigation").build(
+    { media_kind: "audio", codec: "PCMU/8000" },
+    parsed.samples,
+  );
+  assert.ok(bare.summary.indexOf("No mitigation report") !== -1);
+});
+
 test("zoom, ticks, and nearest point", () => {
   assert.deepStrictEqual(chart.zoomRange(0, 10, 5, 0.5), [2.5, 7.5]);
   assert.strictEqual(chart.niceStep(10, 5), 2);
@@ -126,7 +187,7 @@ test("registry filters by media and replaces by id", () => {
   charts.unregisterChart(id);
   assert.deepStrictEqual(
     charts.chartsFor({ media_kind: "audio" }).map((item) => item.id),
-    ["rtp-vs-capture", "sequence-gaps", "jitter"],
+    ["rtp-vs-capture", "sequence-gaps", "jitter", "mitigation"],
   );
 });
 
