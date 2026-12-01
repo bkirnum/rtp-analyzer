@@ -921,9 +921,18 @@
     build: buildJitterChart,
   });
 
+  function isFecTechnique(technique) {
+    return technique === "fec" || technique === "FlexFEC";
+  }
+
   function recoveryMarkers(report, technique, lateOnly) {
     const series = report.series || [];
-    return (report.recoveries || []).filter((item) => (lateOnly ? item.late : !item.late && item.technique === technique)).map((item) => {
+    return (report.recoveries || []).filter((item) => {
+      if (lateOnly) return !!item.late;
+      if (item.late) return false;
+      if (technique === "fec") return isFecTechnique(item.technique);
+      return item.technique === technique;
+    }).map((item) => {
       let y = 0;
       series.forEach((point) => {
         if (Number(point.t) <= Number(item.t) + 1e-9) y = Number(point.wire) || 0;
@@ -991,7 +1000,7 @@
     const notes = (report.notes || []).join(" ");
     return {
       summary: summary,
-      caption: "The red line is packets lost on the wire. The green line is what is still lost after RTX, RED, and ULPFEC recoveries that arrived inside " + windowMs + " ms. Markers sit on the wire-loss line when a recovery arrives. RTX delay is from the NACK that named the sequence, or from the packet that revealed the gap when there was no NACK. FlexFEC and Opus in-band FEC are detected only and are not in these counts. " + notes,
+      caption: "The red line is packets lost on the wire. The green line is what is still lost after RTX, RED, ULPFEC, and FlexFEC recoveries that arrived inside " + windowMs + " ms. Markers sit on the wire-loss line when a recovery arrives. RTX delay is from the NACK that named the sequence, or from the packet that revealed the gap when there was no NACK. Teal markers are ULPFEC and FlexFEC. Opus in-band FEC is detected only and is not in these counts. " + notes,
       modes: [
         {
           id: "loss",

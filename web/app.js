@@ -197,7 +197,7 @@ function renderResults(documentResult) {
       if (mitigation.rtx) techniques.push("RTX");
       if (mitigation.red) techniques.push("RED");
       if (mitigation.ulpfec) techniques.push("ULPFEC");
-      if (mitigation.flexfec) techniques.push("FlexFEC (detected only)");
+      if (mitigation.flexfec) techniques.push(mitigation.flexfec_decoded ? "FlexFEC" : "FlexFEC (detected only)");
       if (mitigation.opus_inband_fec) techniques.push("Opus in-band FEC (not counted)");
       addStat(list, "Loss mitigation", techniques.length ? techniques.join(", ") : "none");
       addStat(list, "Wire loss", String(mitigation.wire_lost));

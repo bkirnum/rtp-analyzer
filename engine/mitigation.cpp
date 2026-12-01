@@ -23,11 +23,16 @@ namespace {
 
 enum class Role { Media, Red, Rtx, Ulpfec, Flexfec };
 
+enum class FlexVariant { None, Rfc8627, Draft03 };
+
 struct PayloadDesc {
   Role role = Role::Media;
   int apt = -1;
   bool opus = false;
   bool useinbandfec = false;
+  FlexVariant flex = FlexVariant::None;
+  bool have_repair_window = false;
+  int64_t repair_window_us = 0;
 };
 
 struct MediaSection {
@@ -49,6 +54,7 @@ struct StoredRtp {
   uint32_t timestamp = 0;
   int pt = -1;
   std::vector<uint8_t> payload;
+  std::vector<uint32_t> csrcs;
   int64_t ext = 0;
 };
 
@@ -213,6 +219,12 @@ void parse_fmtp(PayloadDesc& desc, const std::string& params) {
       if (parse_int(value, apt)) desc.apt = apt;
     } else if (key == "useinbandfec" && value == "1") {
       desc.useinbandfec = true;
+    } else if (key == "repair-window") {
+      uint32_t window = 0;
+      if (parse_u32(value, window)) {
+        desc.have_repair_window = true;
+        desc.repair_window_us = static_cast<int64_t>(window);
+      }
     }
   }
 }
@@ -256,7 +268,10 @@ void parse_sdp(const std::string& text, std::map<std::string, MediaSection>& sec
       const std::string encoding = slash == std::string::npos ? tokens[1] : tokens[1].substr(0, slash);
       PayloadDesc& desc = section.payloads[pt];
       desc.role = role_for_encoding(encoding);
-      desc.opus = lower_copy(encoding) == "opus";
+      const std::string lowered = lower_copy(encoding);
+      desc.opus = lowered == "opus";
+      if (lowered == "flexfec-03") desc.flex = FlexVariant::Draft03;
+      else if (desc.role == Role::Flexfec) desc.flex = FlexVariant::Rfc8627;
     } else if (type == "fmtp") {
       const auto tokens = split_ws(value);
       if (tokens.empty()) continue;
@@ -406,6 +421,209 @@ bool parse_ulpfec_mask(const uint8_t* data, size_t size, std::vector<uint16_t>& 
   return !seqs.empty();
 }
 
+uint16_t read_be16(const uint8_t* data) {
+  return static_cast<uint16_t>((static_cast<uint16_t>(data[0]) << 8) | data[1]);
+}
+
+uint32_t read_be32(const uint8_t* data) {
+  return (static_cast<uint32_t>(data[0]) << 24) | (static_cast<uint32_t>(data[1]) << 16) |
+         (static_cast<uint32_t>(data[2]) << 8) | static_cast<uint32_t>(data[3]);
+}
+
+bool read_mask_bits(const uint8_t* data, size_t size, size_t bit_offset, size_t bit_count, std::vector<int>& bits) {
+  for (size_t i = 0; i < bit_count; ++i) {
+    const size_t bit = bit_offset + i;
+    const size_t byte = bit / 8;
+    if (byte >= size) return false;
+    bits.push_back((data[byte] >> (7 - (bit % 8))) & 0x1);
+  }
+  return true;
+}
+
+void seqs_from_bits(uint16_t base, const std::vector<int>& bits, std::vector<uint16_t>& seqs) {
+  for (size_t i = 0; i < bits.size(); ++i) {
+    if (bits[i]) seqs.push_back(static_cast<uint16_t>(base + static_cast<uint16_t>(i)));
+  }
+}
+
+// RFC 8627: K=1 means another mask block follows. Lengths are 15, 46, and 110
+// bits. The third block has no K bit.
+bool parse_rfc_mask(const uint8_t* data, size_t size, size_t& consumed, uint16_t base, std::vector<uint16_t>& seqs) {
+  if (size < 2) return false;
+  const int k0 = (data[0] >> 7) & 1;
+  std::vector<int> bits;
+  if (!read_mask_bits(data, size, 1, 15, bits)) return false;
+  consumed = 2;
+  if (k0) {
+    if (size < 6) return false;
+    const int k1 = (data[2] >> 7) & 1;
+    if (!read_mask_bits(data, size, 17, 31, bits)) return false;
+    consumed = 6;
+    if (k1) {
+      if (size < 14) return false;
+      if (!read_mask_bits(data, size, 48, 64, bits)) return false;
+      consumed = 14;
+    }
+  }
+  seqs_from_bits(base, bits, seqs);
+  return true;
+}
+
+// flexfec-03 as WebRTC sends it: K=1 means this block is the last. Lengths are
+// 15, 46, and 109 bits. Bit 0 protects SN base, which is what WebRTC recovers.
+bool parse_draft_mask(const uint8_t* data, size_t size, size_t& consumed, uint16_t base, std::vector<uint16_t>& seqs) {
+  if (size < 2) return false;
+  const int k0 = (data[0] >> 7) & 1;
+  std::vector<int> bits;
+  if (!read_mask_bits(data, size, 1, 15, bits)) return false;
+  consumed = 2;
+  if (!k0) {
+    if (size < 6) return false;
+    const int k1 = (data[2] >> 7) & 1;
+    if (!read_mask_bits(data, size, 17, 31, bits)) return false;
+    consumed = 6;
+    if (!k1) {
+      if (size < 14) return false;
+      const int k2 = (data[6] >> 7) & 1;
+      if (!k2) return false;
+      if (!read_mask_bits(data, size, 49, 63, bits)) return false;
+      consumed = 14;
+    }
+  }
+  seqs_from_bits(base, bits, seqs);
+  return true;
+}
+
+// Row (D is 0 or 1) protects L packets starting at SN base. Column (D > 1)
+// protects D packets stepped by L. L=0 is reserved. This is the RFC 8627
+// range. Draft-03's prose includes one extra packet; WebRTC does not send F=1.
+void expand_row_column(uint16_t base, int columns, int rows, std::vector<uint16_t>& seqs) {
+  if (columns <= 0 || columns > 255 || rows < 0 || rows > 255) return;
+  if (rows <= 1) {
+    for (int i = 0; i < columns; ++i) seqs.push_back(static_cast<uint16_t>(base + i));
+    return;
+  }
+  for (int i = 0; i < rows; ++i) {
+    seqs.push_back(static_cast<uint16_t>(base + static_cast<unsigned>(i * columns)));
+  }
+}
+
+struct FlexGroup {
+  uint32_t ssrc = 0;
+  uint16_t base = 0;
+  std::vector<uint16_t> seqs;
+};
+
+struct FlexRepair {
+  double time = 0;
+  uint32_t repair_ssrc = 0;
+  std::string src_ip;
+  std::string dst_ip;
+  std::string src_port;
+  std::string dst_port;
+  int64_t repair_window_us = -1;
+  std::vector<FlexGroup> groups;
+};
+
+// ssrc 0 on a group means the RFC packet had an empty CSRC list. The caller
+// binds that block only when FEC-FR names exactly one media SSRC.
+bool parse_flexfec_payload(FlexVariant variant, const uint8_t* data, size_t size, const std::vector<uint32_t>& csrcs,
+                           std::vector<FlexGroup>& groups) {
+  if (variant == FlexVariant::None || size < 8) return false;
+  const int retransmission = (data[0] >> 7) & 1;
+  const int fixed = (data[0] >> 6) & 1;
+  if (retransmission && fixed) return false;
+  if (retransmission) {
+    if (variant == FlexVariant::Draft03 || size < 12) return false;
+    FlexGroup group;
+    group.ssrc = read_be32(data + 8);
+    group.base = read_be16(data + 2);
+    if (group.ssrc == 0) return false;
+    group.seqs.push_back(group.base);
+    groups.push_back(std::move(group));
+    return true;
+  }
+
+  if (variant == FlexVariant::Draft03) {
+    if (size < 12) return false;
+    const int count = data[8];
+    if (count <= 0 || count > 15) return false;
+    size_t offset = 12;
+    for (int i = 0; i < count; ++i) {
+      if (offset + 6 > size) return false;
+      FlexGroup group;
+      group.ssrc = read_be32(data + offset);
+      group.base = read_be16(data + offset + 4);
+      offset += 6;
+      if (group.ssrc == 0) return false;
+      if (!fixed) {
+        size_t consumed = 0;
+        if (offset > size || !parse_draft_mask(data + offset, size - offset, consumed, group.base, group.seqs)) return false;
+        offset += consumed;
+      } else {
+        if (offset + 2 > size) return false;
+        const int columns = data[offset];
+        const int rows = data[offset + 1];
+        offset += 2;
+        expand_row_column(group.base, columns, rows, group.seqs);
+      }
+      if (group.seqs.empty()) return false;
+      groups.push_back(std::move(group));
+    }
+    return !groups.empty();
+  }
+
+  const size_t blocks = csrcs.empty() ? 1 : csrcs.size();
+  if (blocks > 15) return false;
+  size_t offset = 8;
+  for (size_t i = 0; i < blocks; ++i) {
+    if (offset + 2 > size) return false;
+    FlexGroup group;
+    group.ssrc = csrcs.empty() ? 0 : csrcs[i];
+    group.base = read_be16(data + offset);
+    offset += 2;
+    if (!fixed) {
+      size_t consumed = 0;
+      if (!parse_rfc_mask(data + offset, size - offset, consumed, group.base, group.seqs)) return false;
+      offset += consumed;
+    } else {
+      if (offset + 2 > size) return false;
+      const int columns = data[offset];
+      const int rows = data[offset + 1];
+      offset += 2;
+      expand_row_column(group.base, columns, rows, group.seqs);
+    }
+    if (group.seqs.empty()) return false;
+    groups.push_back(std::move(group));
+  }
+  return !groups.empty();
+}
+
+struct Presence {
+  std::map<int64_t, double> arrived;
+  std::map<int64_t, double> occupied;
+  int64_t min_ext = 0;
+  int64_t max_ext = 0;
+  bool have = false;
+  int64_t hint() const { return have ? (min_ext + max_ext) / 2 : 0; }
+};
+
+std::string flow_id(const std::string& src_ip, const std::string& src_port, const std::string& dst_ip,
+                    const std::string& dst_port, uint32_t ssrc) {
+  return src_ip + "|" + src_port + "|" + dst_ip + "|" + dst_port + "|" + std::to_string(ssrc);
+}
+
+struct FlexCovered {
+  uint32_t ssrc = 0;
+  uint16_t base = 0;
+  uint16_t seq = 0;
+};
+
+struct FlexCover {
+  double time = 0;
+  std::vector<FlexCovered> seqs;
+};
+
 int64_t align_seq(uint16_t raw, int64_t hint) {
   const int16_t delta = static_cast<int16_t>(raw - static_cast<uint16_t>(hint));
   return hint + delta;
@@ -476,14 +694,217 @@ struct Attempt {
   bool late = false;
 };
 
+struct FlexOutcome {
+  bool decoded = false;
+  bool have_repair_window = false;
+  int64_t repair_window_us = 0;
+};
+
+FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const std::vector<FlexRepair>& repairs,
+                          const std::map<std::string, Presence>& presence, const std::set<int64_t>& wire,
+                          const std::map<int64_t, double>& observed, int64_t hint,
+                          std::map<int64_t, std::vector<Attempt>>& attempts, const MitigationOptions& options) {
+  FlexOutcome outcome;
+  if (repairs.empty() || stream.media.empty()) return outcome;
+
+  std::map<int64_t, double> media_time;
+  for (const StoredRtp* packet : stream.media) {
+    const auto found = media_time.find(packet->ext);
+    if (found == media_time.end() || packet->time < found->second) media_time[packet->ext] = packet->time;
+  }
+
+  auto presence_for = [&](uint32_t ssrc) -> const Presence* {
+    const auto found = presence.find(flow_id(stream.src_ip, stream.src_port, stream.dst_ip, stream.dst_port, ssrc));
+    if (found == presence.end() || !found->second.have) return nullptr;
+    return &found->second;
+  };
+
+  std::vector<FlexCover> covers;
+  for (const FlexRepair& repair : repairs) {
+    if (repair.src_ip != stream.src_ip || repair.dst_ip != stream.dst_ip || repair.src_port != stream.src_port ||
+        repair.dst_port != stream.dst_port) {
+      continue;
+    }
+    std::vector<uint32_t> medias;
+    if (section) {
+      for (const auto& pair : section->fec_fr) {
+        if (pair.second == repair.repair_ssrc) medias.push_back(pair.first);
+      }
+    }
+    const bool linked = std::find(medias.begin(), medias.end(), stream.ssrc) != medias.end();
+    if (!medias.empty() && !linked) continue;
+
+    FlexCover cover;
+    cover.time = repair.time;
+    bool protects_us = false;
+    for (const FlexGroup& group : repair.groups) {
+      uint32_t ssrc = group.ssrc;
+      if (ssrc == 0) {
+        if (medias.size() != 1) continue;
+        ssrc = medias[0];
+      }
+      if (ssrc == stream.ssrc) protects_us = true;
+      for (uint16_t seq : group.seqs) cover.seqs.push_back(FlexCovered{ssrc, group.base, seq});
+    }
+    if (!protects_us || cover.seqs.empty()) continue;
+    covers.push_back(std::move(cover));
+    if (!outcome.have_repair_window && repair.repair_window_us >= 0) {
+      outcome.have_repair_window = true;
+      outcome.repair_window_us = repair.repair_window_us;
+    }
+  }
+  if (covers.empty()) return outcome;
+  outcome.decoded = true;
+
+  auto ext_of = [&](const FlexCovered& item) {
+    int64_t anchor = hint;
+    if (item.ssrc != stream.ssrc) {
+      const Presence* other = presence_for(item.ssrc);
+      anchor = other ? other->hint() : static_cast<int64_t>(item.base);
+    }
+    const int64_t base_ext = align_seq(item.base, anchor);
+    return base_ext + static_cast<int64_t>(static_cast<uint16_t>(item.seq - item.base));
+  };
+  auto is_hole = [&](uint32_t ssrc, int64_t ext) {
+    if (ssrc == stream.ssrc) return wire.count(ext) != 0;
+    const Presence* other = presence_for(ssrc);
+    if (!other) return false;
+    if (ext < other->min_ext || ext > other->max_ext) return false;
+    return !other->arrived.count(ext) && !other->occupied.count(ext);
+  };
+  auto direct_time = [&](uint32_t ssrc, int64_t ext, bool use_other, double& time) {
+    bool have = false;
+    double best = 0;
+    auto take = [&](double candidate) {
+      if (!have || candidate < best) best = candidate;
+      have = true;
+    };
+    if (ssrc == stream.ssrc) {
+      const auto media = media_time.find(ext);
+      if (media != media_time.end()) take(media->second);
+      if (use_other) {
+        const auto found = attempts.find(ext);
+        if (found != attempts.end()) {
+          for (const Attempt& attempt : found->second) {
+            if (attempt.technique == "rtx" || attempt.technique == "red" || attempt.technique == "fec") take(attempt.time);
+          }
+        }
+      }
+    } else {
+      const Presence* other = presence_for(ssrc);
+      if (other) {
+        const auto media = other->arrived.find(ext);
+        if (media != other->arrived.end()) take(media->second);
+        const auto occupied = other->occupied.find(ext);
+        if (occupied != other->occupied.end()) take(occupied->second);
+      }
+    }
+    if (!have) return false;
+    time = best;
+    return true;
+  };
+
+  std::map<std::pair<uint32_t, int64_t>, double> flex_time;
+  auto converge = [&](bool use_other) {
+    for (int guard = 0; guard < 256; ++guard) {
+      std::map<std::pair<uint32_t, int64_t>, double> proposals;
+      for (const FlexCover& cover : covers) {
+        struct Miss {
+          uint32_t ssrc;
+          int64_t ext;
+        };
+        std::vector<Miss> missing;
+        std::vector<Miss> flex_only;
+        std::set<std::pair<uint32_t, int64_t>> seen;
+        double ready = cover.time;
+        double ready_direct = cover.time;
+        bool blocked = false;
+        for (const FlexCovered& item : cover.seqs) {
+          const int64_t ext = ext_of(item);
+          if (!seen.insert({item.ssrc, ext}).second) continue;
+          double direct = 0;
+          if (direct_time(item.ssrc, ext, use_other, direct)) {
+            if (direct > ready) ready = direct;
+            if (direct > ready_direct) ready_direct = direct;
+            continue;
+          }
+          const auto recovered = flex_time.find({item.ssrc, ext});
+          if (recovered != flex_time.end()) {
+            if (recovered->second > ready) ready = recovered->second;
+            flex_only.push_back(Miss{item.ssrc, ext});
+            continue;
+          }
+          if (!is_hole(item.ssrc, ext)) {
+            blocked = true;
+            break;
+          }
+          missing.push_back(Miss{item.ssrc, ext});
+        }
+        if (blocked) continue;
+        auto propose = [&](uint32_t ssrc, int64_t ext, double when) {
+          const auto key = std::make_pair(ssrc, ext);
+          const auto have = flex_time.find(key);
+          if (have != flex_time.end() && have->second <= when + 1e-12) return;
+          const auto prop = proposals.find(key);
+          if (prop == proposals.end() || when < prop->second) proposals[key] = when;
+        };
+        if (missing.size() == 1) propose(missing[0].ssrc, missing[0].ext, ready);
+        else if (missing.empty() && flex_only.size() == 1) propose(flex_only[0].ssrc, flex_only[0].ext, ready_direct);
+      }
+      if (proposals.empty()) return;
+      bool changed = false;
+      for (const auto& prop : proposals) {
+        const auto have = flex_time.find(prop.first);
+        if (have != flex_time.end() && have->second <= prop.second + 1e-12) continue;
+        flex_time[prop.first] = prop.second;
+        changed = true;
+      }
+      if (!changed) return;
+    }
+  };
+  converge(false);
+  converge(true);
+
+  for (const auto& item : flex_time) {
+    if (item.first.first != stream.ssrc || !wire.count(item.first.second)) continue;
+    const int64_t ext = item.first.second;
+    const double when = item.second;
+    const double loss_time = observed.count(ext) ? observed.at(ext) : when;
+    double nack_time = 0;
+    bool have_nack = false;
+    for (const NackMessage& message : stream.nacks) {
+      for (uint16_t seq : message.seqs) {
+        if (!same_raw(ext, seq)) continue;
+        if (!have_nack || message.time < nack_time) nack_time = message.time;
+        have_nack = true;
+      }
+    }
+    Attempt attempt;
+    attempt.technique = "FlexFEC";
+    attempt.time = when;
+    if (have_nack) {
+      attempt.basis = "nack";
+      attempt.delay = when - nack_time;
+    } else {
+      attempt.basis = "loss";
+      attempt.delay = when - loss_time;
+    }
+    attempt.late = attempt.delay > options.playout_window_s + 1e-6;
+    attempts[ext].push_back(attempt);
+  }
+  return outcome;
+}
+
 void finish_stream(StreamAcc& stream, const MediaSection* section, const std::map<uint32_t, uint32_t>& rtx_to_media,
                    const std::vector<StoredRtp>& packets, const std::vector<NackMessage>& nacks,
+                   const std::vector<FlexRepair>& flex_repairs, const std::map<std::string, Presence>& presence,
                    const MitigationOptions& options, MitigationReport& report) {
   report.key = stream.key;
   report.playout_window_s = options.playout_window_s;
   report.opus_inband_fec = stream.opus_inband;
   report.opus_inband_fec_counted = false;
   report.flexfec_decoded = false;
+  FlexOutcome flex_outcome;
   if (section && section->nack) stream.nack_signaled = true;
   if (stream.opus_inband) stream.opus_inband = true;
 
@@ -753,6 +1174,9 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
     attempts[missing_ext].push_back(attempt);
   }
 
+  flex_outcome = apply_flexfec(stream, section, flex_repairs, presence, wire, observed, hint, attempts, options);
+  report.flexfec_decoded = flex_outcome.decoded;
+
   std::map<int64_t, Attempt> credited;
   for (auto& item : attempts) {
     std::sort(item.second.begin(), item.second.end(), [](const Attempt& left, const Attempt& right) {
@@ -796,7 +1220,7 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
         report.recovered++;
         if (loss.technique == "rtx") report.recovered_rtx++;
         else if (loss.technique == "red") report.recovered_red++;
-        else if (loss.technique == "fec") report.recovered_fec++;
+        else if (loss.technique == "fec" || loss.technique == "FlexFEC") report.recovered_fec++;
       } else {
         report.late_recoveries++;
       }
@@ -868,9 +1292,17 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
 
   std::ostringstream window;
   window << std::fixed << std::setprecision(0) << (options.playout_window_s * 1000.0);
-  if (report.flexfec) {
+  if (report.flexfec && report.flexfec_decoded) {
+    std::string note =
+        "FlexFEC counts a lost media packet when one repair packet protects it and exactly one protected packet is still missing. After that recovery, the masks are tried again, so row and column repair can fill more than one loss. The Technique value is FlexFEC. A mask that still has two or more holes recovers none of them.";
+    if (flex_outcome.have_repair_window) {
+      note += " SDP repair-window is " + std::to_string(flex_outcome.repair_window_us / 1000) +
+              " ms and is not the lateness limit.";
+    }
+    report.notes.push_back(note);
+  } else if (report.flexfec) {
     report.notes.push_back(
-        "FlexFEC is detected from SDP or from flexfec packets. Its protection mask is not decoded, so FlexFEC packets are not counted as recovered.");
+        "FlexFEC is signaled, but no decodable repair packet was associated with this stream, so FlexFEC is not counted as recovered.");
   }
   if (report.opus_inband_fec) {
     report.notes.push_back(
@@ -968,6 +1400,12 @@ std::vector<MitigationReport> analyze_mitigation(const uint8_t* data, size_t siz
     }
     stored.seq = rtp->seq_num();
     stored.timestamp = rtp->timestamp();
+    if (payload_size >= 12) {
+      const unsigned csrc_count = payload[0] & 0x0f;
+      if (payload_size >= 12u + static_cast<size_t>(csrc_count) * 4u) {
+        for (unsigned i = 0; i < csrc_count; ++i) stored.csrcs.push_back(read_be32(payload + 12 + i * 4));
+      }
+    }
     if (rtp->payload() && rtp->payload_size() > 0) {
       stored.payload.assign(rtp->payload(), rtp->payload() + rtp->payload_size());
     }
@@ -981,6 +1419,55 @@ std::vector<MitigationReport> analyze_mitigation(const uint8_t* data, size_t siz
   std::map<uint32_t, uint32_t> rtx_to_media;
   for (const auto& item : sections) {
     for (const auto& fid : item.second.fid) rtx_to_media[fid.second] = fid.first;
+  }
+
+  auto section_for = [&](const std::string& port) -> const MediaSection* {
+    const auto found = sections.find(port);
+    if (found == sections.end()) return nullptr;
+    return &found->second;
+  };
+  std::map<std::string, Unwrapper> flow_unwrap;
+  std::map<std::string, Presence> presence;
+  std::vector<FlexRepair> flex_repairs;
+  for (const StoredRtp& packet : packets) {
+    const MediaSection* section = section_for(packet.dst_port);
+    const PayloadDesc* desc = nullptr;
+    if (section) {
+      const auto found = section->payloads.find(packet.pt);
+      if (found != section->payloads.end()) desc = &found->second;
+    }
+    const Role role = desc ? desc->role : Role::Media;
+    const std::string id = flow_id(packet.src_ip, packet.src_port, packet.dst_ip, packet.dst_port, packet.ssrc);
+    const int64_t ext = flow_unwrap[id].add(packet.seq);
+    Presence& slot = presence[id];
+    if (role == Role::Rtx || role == Role::Ulpfec || role == Role::Flexfec) {
+      const auto occupied = slot.occupied.find(ext);
+      if (occupied == slot.occupied.end() || packet.time < occupied->second) slot.occupied[ext] = packet.time;
+    } else {
+      const auto arrived = slot.arrived.find(ext);
+      if (arrived == slot.arrived.end() || packet.time < arrived->second) slot.arrived[ext] = packet.time;
+      if (!slot.have) {
+        slot.min_ext = ext;
+        slot.max_ext = ext;
+        slot.have = true;
+      } else {
+        slot.min_ext = std::min(slot.min_ext, ext);
+        slot.max_ext = std::max(slot.max_ext, ext);
+      }
+    }
+    if (role == Role::Flexfec && desc && desc->flex != FlexVariant::None) {
+      FlexRepair repair;
+      repair.time = packet.time;
+      repair.repair_ssrc = packet.ssrc;
+      repair.src_ip = packet.src_ip;
+      repair.dst_ip = packet.dst_ip;
+      repair.src_port = packet.src_port;
+      repair.dst_port = packet.dst_port;
+      if (desc->have_repair_window) repair.repair_window_us = desc->repair_window_us;
+      if (parse_flexfec_payload(desc->flex, packet.payload.data(), packet.payload.size(), packet.csrcs, repair.groups)) {
+        flex_repairs.push_back(std::move(repair));
+      }
+    }
   }
 
   std::map<std::string, StreamAcc> by_key;
@@ -1017,7 +1504,7 @@ std::vector<MitigationReport> analyze_mitigation(const uint8_t* data, size_t siz
     const auto found = sections.find(stream.dst_port);
     if (found != sections.end()) section = &found->second;
     MitigationReport report;
-    if (stream.seen) finish_stream(stream, section, rtx_to_media, packets, nacks, options, report);
+    if (stream.seen) finish_stream(stream, section, rtx_to_media, packets, nacks, flex_repairs, presence, options, report);
     else {
       report.key = key;
       report.playout_window_s = options.playout_window_s;
