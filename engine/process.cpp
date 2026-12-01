@@ -1,10 +1,13 @@
 #include "process.hpp"
 
 #include "detect.hpp"
+#include "mitigation.hpp"
 #include "Options.h"
 #include "Packet.h"
 #include "SessionObj.h"
 #include "static_payload.hpp"
+
+#include <fstream>
 
 #include <algorithm>
 #include <exception>
@@ -298,6 +301,33 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
   }
   }
   pcap_close(pcap);
+
+  {
+    std::ifstream input(request.capture_path, std::ios::binary);
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), {});
+    std::vector<std::string> keys;
+    keys.reserve(request.streams.size());
+    for (const StreamSelection& selection : request.streams) keys.push_back(selection.key);
+    MitigationOptions mitigation_options;
+    mitigation_options.playout_window_s = request.playout_window_s;
+    std::string mitigation_error;
+    const std::vector<MitigationReport> reports =
+        analyze_mitigation(bytes.data(), bytes.size(), keys, mitigation_options, mitigation_error);
+    if (!mitigation_error.empty()) {
+      result.error = mitigation_error;
+      return result;
+    }
+    const std::filesystem::path json_path = output_path / "mitigation.json";
+    const std::filesystem::path csv_path = output_path / "mitigation.csv";
+    std::ofstream json_out(json_path);
+    std::ofstream csv_out(csv_path);
+    if (!json_out || !csv_out) {
+      result.error = "cannot write mitigation report";
+      return result;
+    }
+    json_out << mitigation_reports_json(reports);
+    csv_out << mitigation_reports_csv(reports);
+  }
 
   for (const StreamSelection& selection : request.streams) {
     const auto outcome = outcomes.find(selection.key);

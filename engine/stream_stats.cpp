@@ -1,5 +1,6 @@
 #include "stream_stats.hpp"
 
+#include "Options.h"
 #include "audio_decode.hpp"
 #include "detect.hpp"
 #include "rtpmap.hpp"
@@ -18,6 +19,8 @@
 #include <memory>
 #include <set>
 #include <sstream>
+
+extern Options global_options_;
 
 namespace {
 
@@ -399,6 +402,8 @@ bool resolve_packet_codec(const SeenStream& seen, const Resolved& item, const st
 MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t size,
                                                    const std::vector<StreamSelection>& selection) {
   MemoryProcessResult result;
+  global_options_.ignore_sip_sdp_ = false;
+  global_options_.ignore_port_rules_ = false;
   if (selection.empty()) {
     result.error = "no streams selected";
     return result;
@@ -620,6 +625,19 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
       }
     }
   }
+  std::vector<std::string> keys;
+  keys.reserve(selection.size());
+  for (const StreamSelection& item : selection) keys.push_back(item.key);
+  MitigationOptions mitigation_options;
+  std::string mitigation_error;
+  const std::vector<MitigationReport> reports =
+      analyze_mitigation(data, size, keys, mitigation_options, mitigation_error);
+  std::map<std::string, MitigationReport> by_key;
+  for (const MitigationReport& report : reports) by_key[report.key] = report;
+  for (StreamSummary& stream : result.streams) {
+    const auto found = by_key.find(stream.key);
+    if (found != by_key.end()) stream.mitigation = found->second;
+  }
   return result;
 }
 
@@ -661,6 +679,8 @@ std::string process_result_json(const MemoryProcessResult& result) {
     out << ",\"wav_sample_rate\":" << stream.wav_sample_rate;
     out << ",\"wav_channels\":" << stream.wav_channels;
     out << ",\"wav_base64\":" << json_escape(base64_encode(stream.wav));
+    out << ",\"mitigation\":" << mitigation_report_json(stream.mitigation);
+    out << ",\"mitigation_csv\":" << json_escape(stream.mitigation.csv);
     out << "}";
   }
   out << "]}";

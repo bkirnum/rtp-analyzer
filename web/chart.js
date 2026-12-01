@@ -4,7 +4,7 @@
 // chart has more than one view. A plot is:
 //   { xLabel, yLabel, series: [{ name, color, kind, dash, points }], guides, bands }
 // kind is "line" (default), "markers", or "stems". guides are
-// { type: "identity" } (y = x) or { type: "horizontal", y }.
+// { type: "identity" } (y = x), { type: "horizontal", y }, or { type: "vertical", x }.
 // bands are { x0, x1, color, swatch, label }, drawn as a shaded time window.
 // color is the fill. swatch is the legend chip, and color is used if swatch
 // is omitted.
@@ -322,6 +322,10 @@
         const y = yToPx(box, guide.y);
         ctx.moveTo(box.left, y);
         ctx.lineTo(box.right, y);
+      } else if (guide.type === "vertical") {
+        const x = xToPx(box, guide.x);
+        ctx.moveTo(x, box.top);
+        ctx.lineTo(x, box.bottom);
       }
       ctx.stroke();
       ctx.restore();

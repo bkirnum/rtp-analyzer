@@ -190,6 +190,25 @@ function renderResults(documentResult) {
     const list = document.createElement("dl");
     addStat(list, "Packets", String(stream.packets));
     addStat(list, "Lost packets", String(stream.lost_packets));
+    const mitigation = stream.mitigation;
+    if (mitigation && Array.isArray(mitigation.series)) {
+      const techniques = [];
+      if (mitigation.nack) techniques.push("NACK");
+      if (mitigation.rtx) techniques.push("RTX");
+      if (mitigation.red) techniques.push("RED");
+      if (mitigation.ulpfec) techniques.push("ULPFEC");
+      if (mitigation.flexfec) techniques.push("FlexFEC (detected only)");
+      if (mitigation.opus_inband_fec) techniques.push("Opus in-band FEC (not counted)");
+      addStat(list, "Loss mitigation", techniques.length ? techniques.join(", ") : "none");
+      addStat(list, "Wire loss", String(mitigation.wire_lost));
+      addStat(list, "NACKs sent", String(mitigation.nack_requests) + " sequences in " + String(mitigation.nack_packets) + " RTCP packets");
+      addStat(list, "RTX received", String(mitigation.rtx_received));
+      addStat(list, "Recovered by RTX", String(mitigation.recovered_rtx));
+      addStat(list, "Recovered by RED", String(mitigation.recovered_red));
+      addStat(list, "Recovered by FEC", String(mitigation.recovered_fec));
+      addStat(list, "Late recoveries", String(mitigation.late_recoveries));
+      addStat(list, "Residual loss", String(mitigation.residual_lost));
+    }
     addStat(list, "Sequence errors", String(stream.sequence_errors));
     addStat(list, "Duplicates", String(stream.duplicates));
     addStat(list, "Out of order", String(stream.out_of_order));
@@ -227,6 +246,15 @@ function renderResults(documentResult) {
     csv.textContent = "Download CSV";
     csv.addEventListener("click", () => downloadBlob(stream.csv_name, new Blob([stream.csv], { type: "text/csv" })));
     downloads.appendChild(csv);
+    if (stream.mitigation_csv) {
+      const mitigationCsv = document.createElement("button");
+      mitigationCsv.type = "button";
+      mitigationCsv.textContent = "Download mitigation CSV";
+      mitigationCsv.addEventListener("click", () => {
+        downloadBlob("mitigation.csv", new Blob([stream.mitigation_csv], { type: "text/csv" }));
+      });
+      downloads.appendChild(mitigationCsv);
+    }
     if (stream.media_name) {
       const media = document.createElement("button");
       media.type = "button";
@@ -244,6 +272,12 @@ function renderResults(documentResult) {
     });
     downloads.appendChild(payload);
     card.append(title, key, status, list);
+    if (mitigation && mitigation.notes && mitigation.notes.length) {
+      const mitigationNote = document.createElement("p");
+      mitigationNote.className = "note";
+      mitigationNote.textContent = mitigation.notes.join(" ");
+      card.appendChild(mitigationNote);
+    }
     if (globalThis.RtpCharts) RtpCharts.mount(card, stream);
     if (player) card.appendChild(player);
     card.appendChild(downloads);

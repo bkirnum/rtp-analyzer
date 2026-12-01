@@ -36,6 +36,7 @@ jobs:
           python3 tests/check_opus_csv.py build/rtp_process
           python3 tests/check_chart_csv.py build/rtp_process
           python3 tests/check_clock_rate.py build/rtp_detect build/stream_json
+          python3 tests/check_mitigation.py build/stream_json build/rtp_process
 
   wasm:
     name: WebAssembly
@@ -82,3 +83,4 @@ jobs:
           python3 tests/check_clock_rate.py build/rtp_detect build/stream_json web/rtp_detect.js
           node tests/check_charts.js
           python3 tests/check_chart_wasm.py web/rtp_detect.js
+          python3 tests/check_mitigation.py build/stream_json build/rtp_process web/rtp_detect.js

@@ -94,7 +94,7 @@ def main() -> int:
         for port in VIDEO_PORTS:
             if port in joined:
                 return fail("video port " + port + " was processed\n" + joined)
-        csvs = [out / name for name in files if name.endswith(".csv")]
+        csvs = [out / name for name in files if name.endswith(".csv") and name != "mitigation.csv"]
         media = [out / name for name in files if name.endswith(".pcm") or ".PCMU" in name]
         if len(csvs) != 2:
             return fail("expected 2 csv files, got " + joined)
