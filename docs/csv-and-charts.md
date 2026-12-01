@@ -232,7 +232,7 @@ The browser process result is one object with `error` and `streams`. `rtp_proces
 
 ## Charts
 
-After **Process**, each audio or video stream has three tabs. They read the shared CSV columns by header name. A stream with no CSV rows shows "This stream has no per-packet CSV to chart."
+After **Process**, each audio or video stream has an event list and three tabs. The list is congestion events and loss bursts, computed in the browser from the shared CSV columns. The engine and the CSV do not change. The tabs read those same columns by header name. A stream with no CSV rows shows "This stream has no per-packet CSV to chart." Shaded windows are explained in [Congestion and loss highlights](#congestion-and-loss-highlights).
 
 The chart clock is `clock_rate` when that value is at least 1000 Hz. Opus with no clock still uses 48 kHz. Otherwise the chart takes a ratio from a CSV row that has both an RTP time delta and a timestamp delta, and if that is missing it uses 90 kHz for video and 8 kHz for audio.
 
@@ -244,7 +244,7 @@ The upper plot is **RTP Time Normalized (s)** against **Network Time Normalized 
 
 The lower plot is capture time minus RTP time, in milliseconds. That is **Network Drift** times 1000. The summary quotes the RTP clock and the value of this difference at the last packet.
 
-Read the lower plot for drift. A steady climb is the capture clock running ahead of the RTP clock. A steady fall is the capture clock running behind. The usual cause is the machine: the capture host's clock, or the sender's scheduler. A true media-clock problem is the rare case. A step, rather than a ramp, is a timestamp jump or a burst of loss, which you can confirm on the sequence chart at the same capture time.
+Read the lower plot for drift. A steady climb is the capture clock running ahead of the RTP clock. A steady fall is the capture clock running behind. The usual cause is the machine: the capture host's clock, or the sender's scheduler. A true media-clock problem is the rare case. A step, rather than a ramp, is a timestamp jump or a burst of loss, which you can confirm on the sequence chart at the same capture time. Amber and red bands are the same congestion events and loss bursts as the other charts.
 
 ### Sequence gaps
 
@@ -259,7 +259,7 @@ Each point is **Sequence Gap** minus 1, plotted at the packet's normalized captu
 | Out of order, orange stems | negative | gap − 1 | The sequence went backwards. |
 | Duplicate, purple stems | 0 | −1 | This sequence number repeats the previous packet. |
 
-Hover a stem for the count or the sequence number. The 16-bit wrap is already applied in the Sequence Gap column, using the quarter-range rule above. A single tall stem is a loss burst or a reset. A scatter of orange stems around 0 is reordering. Purple stems at −1 are duplicates, which a jitter buffer will drop and which still count as sequence errors in the summary.
+Hover a stem for the count or the sequence number. The 16-bit wrap is already applied in the Sequence Gap column, using the quarter-range rule above. A single tall stem is a loss burst or a reset. A scatter of orange stems around 0 is reordering. Purple stems at −1 are duplicates, which a jitter buffer will drop and which still count as sequence errors in the summary. A red band is a loss burst of at least two packets, and an amber band is a congestion window. One isolated lost packet stays a stem with no band.
 
 ### Jitter
 
@@ -273,11 +273,77 @@ Video packets of one frame share an RTP timestamp and arrive together, a fractio
 
 Read Frames for the picture rate. A solid line that sits on the dashed line is frames arriving when the timestamps say they should. A solid line wandering around a steady dashed line is capture jitter at frame scale, which is the jitter a de-jitter buffer has to absorb. A solid spike with a flat dashed line is a late frame. A dashed line that jumps is a timestamp gap, usually a lost frame, and the sequence chart should show a loss at the same time.
 
-Switching between Packets and Frames resets the zoom.
+Amber bands are congestion and red bands are loss bursts. On video the congestion test uses the frame intervals, so the packet comb is not shaded just because packets inside one frame arrive together.
+
+Switching between Packets and Frames resets a zoom you made with the wheel or by dragging. A zoom opened from the event list is kept.
+
+### Congestion and loss highlights
+
+The list above the tabs is one row per event, plus a summary line. Amber shading is congestion. Red shading is a loss burst. Both are drawn on the jitter chart (Packets and Frames), the sequence chart, and both plots of RTP vs capture. The shading is a time window, not a new series.
+
+This is computed in `detectEvents` in `web/charts.js` from the columns the charts already read. Nothing is added to the CSV. A later pass can add another kind of event by extending that function; the charts shade and list whatever `events` contains.
+
+#### What is compared
+
+Audio, and any stream that is not video, uses each packet after the first.
+
+- Inter-arrival is **Network Time Delta**.
+- RFC 3550 jitter is the same running estimate as the lower jitter plot. There is no CSV column for it.
+
+Video uses one point per frame, the same grouping as the Frames view. A frame ends when the RTP timestamp changes or the marker bit is set, and the time is the last packet of the frame. The inter-arrival is the gap between those last packets. The RFC 3550 estimate is updated from that frame gap and the frame's RTP timestamp gap. Packets of one frame are a millisecond or so apart, and the next frame waits about a frame period, so the packet inter-arrival plot is a comb even when the frames are steady. That comb is not a congestion signal. A delay that moves the last packet of a frame does show up, because that is the frame time.
+
+#### Baseline
+
+Each series is compared with the stream's own median and MAD. The MAD is the median absolute deviation, unscaled. A point is above the baseline when it is greater than `median + k × scale`. The scale is the largest of the MAD, a fraction of the median, and an absolute floor. The floor is what keeps a perfectly flat stream from flagging a one-sample wobble.
+
+| Signal | k | Fraction of the median | Absolute floor |
+| --- | ---: | ---: | ---: |
+| Inter-arrival | 6 | 0.35 | 5 ms |
+| Extra delay | 6 | 0.50 | 8 ms |
+| RFC 3550 jitter | 8 | 0.50 | 2 ms |
+
+Extra delay is the inter-arrival minus the RTP timestamp gap, and only when the timestamp did not go backwards. An inter-arrival spike counts only when the extra delay is also above its own baseline. A clean sequence gap stretches the capture gap, and the timestamp gap grows by about the same amount, so the extra delay stays small. That gap is loss, not congestion. A timestamp that steps backwards is a reorder. It does not count as an inter-arrival spike. The RFC estimate can still rise on that packet, because the estimate uses the absolute error.
+
+On a flat 20 ms audio stream the inter-arrival has to pass about 62 ms, and the extra delay about 48 ms. A capture gap of 40 ms stays under that. A gap of 140 ms against a 20 ms timestamp step is an event. A couple of milliseconds of ordinary jitter stays under it. On a flat 33 ms video frame interval the frame gap has to pass about 103 ms, so a steady frame period, including the usual intra-frame burst, is not an event.
+
+The RFC estimate moves by one sixteenth of the error on each step. One late packet can clear the inter-arrival rule while the RFC peak is only a few milliseconds: a 140 ms gap against a 20 ms step leaves an RFC peak of 7.5 ms. A run of moderately late packets can clear the RFC rule without any single gap clearing the inter-arrival rule. Either one is enough. The row says which one fired.
+
+Congestion is not tested until the stream has 8 intervals. The median would not mean a baseline before that. Loss bursts do not wait for 8 intervals.
+
+A stream that is late the whole way has a high median. The test looks for spikes above that stream, not for a fixed good jitter number. Uniform delay is drift or a slow path. The RTP vs capture chart shows that, and it does not become a list of events.
+
+#### How spikes become an event
+
+Spikes within `max(100 ms, 3 × the median interval)` are one event. The window starts at the packet or frame before the first spike and ends at the last spike. The event keeps the peak RFC jitter in the window, the peak inter-arrival, and how many packets the sequence gaps lost inside the window.
+
+#### Loss bursts
+
+A **Sequence Gap** above 1 loses `gap − 1` packets. That is the same rule as the sequence chart. A later out-of-order packet does not erase the gap. Gaps whose previous packet falls within `max(100 ms, 4 × the median interval)` of the previous gap's end form one cluster. The median interval is the same one the congestion test uses: packet period for audio, frame period for video.
+
+A cluster is listed when it loses at least 2 packets. That can be one gap of 3 or more, or several smaller gaps close together. One isolated lost packet stays a red stem and is not a burst. Burst length is the number of lost packets. The count is the number of gaps in the cluster. The window starts at the packet before the first gap and ends at the last gap's packet.
+
+#### Reading the summary
+
+When nothing is listed the line is "No congestion events or loss bursts." If there are bursts and no congestion window, the line starts with "No congestion events" and leaves out the duration and the peaks.
+
+When something is listed the line has:
+
+| Piece | Meaning |
+| --- | --- |
+| Congestion count | How many congestion windows. |
+| Total | Sum of those windows' lengths. Not the loss-burst lengths. |
+| Worst peak | The highest RFC 3550 value inside any congestion window, in milliseconds. |
+| Worst inter-arrival | The longest inter-arrival inside any congestion window. |
+| Loss bursts | How many bursts. |
+| Loss % | Packets lost inside any listed event, divided by received packets plus those lost packets. An isolated lost packet that was not listed is left out of both the numerator and the denominator. A packet that sits in both a congestion window and a burst is counted once. |
+
+Click a row to zoom every chart to that window, with context on either side: the padding is 60% of the window, and at least 40 ms. Switching tabs keeps the zoom. **Reset view**, the wheel, or a drag clears the selection and the remembered zoom. Switching Packets and Frames keeps an event zoom and clears a zoom you made by hand.
+
+Invented 20 ms PCMU, 60 received packets. The packet at index 20 arrives 140 ms after the previous packet, and the timestamp only steps 20 ms. That is one congestion event, 140 ms long, peak RFC jitter 7.5 ms, inter-arrival 140 ms, no packets lost in the window. The packet at index 40 is a clean gap of 5: the capture gap and the timestamp gap are both 100 ms, so it is not congestion. The burst length is 4 packets and the count is 1 gap. Loss % is `4 / (60 + 4) = 6.25%`, shown as 6.3%. The summary reads: `1 congestion event · 140 ms total · worst peak 7.5 ms · worst inter-arrival 140.0 ms · 1 loss burst · loss 6.3%`.
 
 ### Zoom, pan, and hover
 
-The wheel zooms both axes around the cursor. Wheel up narrows the range. Wheel down widens it, by a factor of 1.15 each step. Drag pans. Double-click the plot, or press **Reset view**, to fit all of the data again.
+The wheel zooms both axes around the cursor. Wheel up narrows the range. Wheel down widens it, by a factor of 1.15 each step. Drag pans. Double-click the plot, or press **Reset view**, to fit all of the data again. Clicking an event in the list zooms to that window; the details are in the highlights section above.
 
 Hover snaps to the nearest point. The tip shows the capture time, each series at that time, and a note when the point has one: lost count, duplicate sequence, out-of-order sequence, or the number of packets in a video frame. On a line, the hit area is wide in time and the tip includes every series that has a point at that x. On stems and markers, the pointer has to be near the point.
 
@@ -315,8 +381,8 @@ RtpCharts.registerChart({
 
 `samples[]` comes from the CSV, one object per row that has both normalized times. The fields are `index`, `captureS`, `rtpS`, `seqGap`, `interarrivalS`, `timestamp`, `timestampDelta`, `rtpDeltaS`, `marker`, `sequence`, `payloadSize`, `bitrateKbps`, and, on a clear Opus CSV, `opusMode`, `opusBandwidth`, `opusSampleRateHz`, `opusFrameDurationMs`, `opusChannels`. Numeric cells are numbers. A cell that is not a number, such as Opus Coding Mode, stays text.
 
-A plot series `kind` is `"line"` (the default), `"markers"`, or `"stems"`. Set `dash` to a pattern such as `[5, 4]` for a dashed line. A point is `{x, y, note}`. Guides are `{type: "identity"}` for the y = x line and `{type: "horizontal", y, label}` for a horizontal line.
+A plot series `kind` is `"line"` (the default), `"markers"`, or `"stems"`. Set `dash` to a pattern such as `[5, 4]` for a dashed line. A point is `{x, y, note}`. Guides are `{type: "identity"}` for the y = x line and `{type: "horizontal", y, label}` for a horizontal line. Bands are `{x0, x1, color, swatch, label, kind}` and shade that capture-time span on the plot. `color` is the translucent fill. `swatch` is the solid color used in the legend. The built-in charts set bands from `detectEvents`.
 
-Set `modes` to `[{id, label, plots}]` when one chart has more than one view. The jitter chart does this for video frames. The mode buttons show when there are two or more modes.
+Set `modes` to `[{id, label, plots}]` when one chart has more than one view. The jitter chart does this for video frames. The mode buttons show when there are two or more modes. Set `focus` to `{x0, x1}` to open the chart zoomed to that span. The event list does this when a row is clicked.
 
 To chart a CSV column that is not in the list above, add the header text to `COLUMN_FIELDS` in `web/charts.js`. The header has to match the engine, including the two spaces before `Network Time Delta Normalized Sum (s)`. A column that is not listed is ignored. The video-only columns are in that category today.

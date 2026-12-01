@@ -2,10 +2,16 @@
 //
 // mountChart(host, model) draws model.plots, or model.modes[].plots when a
 // chart has more than one view. A plot is:
-//   { xLabel, yLabel, series: [{ name, color, kind, dash, points }], guides }
+//   { xLabel, yLabel, series: [{ name, color, kind, dash, points }], guides, bands }
 // kind is "line" (default), "markers", or "stems". guides are
 // { type: "identity" } (y = x) or { type: "horizontal", y }.
+// bands are { x0, x1, color, swatch, label }, drawn as a shaded time window.
+// color is the fill. swatch is the legend chip, and color is used if swatch
+// is omitted.
 // Points are { x, y, note }. Wheel zooms, drag pans, double-click resets.
+// model.focus { x0, x1 } opens the chart already zoomed to that time span.
+// model.onReset runs when the user fits the data again. model.onViewChange
+// runs when a wheel zoom or a drag leaves that focus.
 (function (root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;
@@ -153,6 +159,16 @@
     let layout = [];
     let drag = null;
     let disposed = false;
+    const requested = model && model.focus;
+    let focusX = requested && Number.isFinite(requested.x0) && Number.isFinite(requested.x1) && requested.x1 > requested.x0
+      ? { x0: requested.x0, x1: requested.x1 }
+      : null;
+
+    function noteUserView() {
+      if (!focusX) return;
+      focusX = null;
+      if (model && typeof model.onViewChange === "function") model.onViewChange();
+    }
 
     function activePlots() {
       if (modes.length) return modes[modeIndex].plots || [];
@@ -209,7 +225,11 @@
     function ensureView(plots) {
       if (view && view.y.length === plots.length) return;
       const domain = domains(plots);
-      view = { x0: domain.x[0], x1: domain.x[1], y: domain.y.map((item) => ({ y0: item[0], y1: item[1] })) };
+      view = {
+        x0: focusX ? focusX.x0 : domain.x[0],
+        x1: focusX ? focusX.x1 : domain.x[1],
+        y: domain.y.map((item) => ({ y0: item[0], y1: item[1] })),
+      };
     }
 
     function resize(plots) {
@@ -265,6 +285,25 @@
     function pxToY(box, py) {
       const span = box.y.y1 - box.y.y0 || 1;
       return box.y.y0 + ((box.bottom - py) / (box.bottom - box.top)) * span;
+    }
+
+    function drawBands(box) {
+      const bands = box.plot.bands || [];
+      if (!bands.length) return;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(box.left, box.top, box.right - box.left, box.bottom - box.top);
+      ctx.clip();
+      bands.forEach((band) => {
+        if (!Number.isFinite(band.x0) || !Number.isFinite(band.x1)) return;
+        let left = xToPx(box, Math.min(band.x0, band.x1));
+        let right = xToPx(box, Math.max(band.x0, band.x1));
+        if (right - left < 2) right = left + 2;
+        if (right < box.left || left > box.right) return;
+        ctx.fillStyle = band.color || "rgba(180, 83, 9, 0.2)";
+        ctx.fillRect(left, box.top, right - left, box.bottom - box.top);
+      });
+      ctx.restore();
     }
 
     function drawGuide(box, guide) {
@@ -431,6 +470,15 @@
           item.append(swatch, document.createTextNode(name));
           legend.appendChild(item);
         });
+        (plot.bands || []).forEach((band) => {
+          if (!band.label || seen.has(band.label)) return;
+          seen.add(band.label);
+          const item = document.createElement("li");
+          const swatch = document.createElement("i");
+          swatch.style.background = band.swatch || band.color || "#b45309";
+          item.append(swatch, document.createTextNode(band.label));
+          legend.appendChild(item);
+        });
       });
     }
 
@@ -454,7 +502,10 @@
         legend.replaceChildren();
         return;
       }
-      layout.forEach((box) => drawGrid(box));
+      layout.forEach((box) => {
+        drawBands(box);
+        drawGrid(box);
+      });
       layout.forEach((box, index) => {
         (box.plot.guides || []).forEach((guide) => drawGuide(box, guide));
         (box.plot.series || []).forEach((series) => drawSeries(box, series));
@@ -538,6 +589,7 @@
     function onWheel(event) {
       if (!view) return;
       event.preventDefault();
+      noteUserView();
       const rect = canvas.getBoundingClientRect();
       const mouseX = event.clientX - rect.left;
       const mouseY = event.clientY - rect.top;
@@ -581,6 +633,7 @@
       if (!box) return;
       const dx = mouseX - drag.x;
       const dy = mouseY - drag.y;
+      if (dx || dy) noteUserView();
       const xSpan = drag.x1 - drag.x0;
       const width = box.right - box.left || 1;
       const shiftX = (-dx / width) * xSpan;
@@ -607,7 +660,9 @@
     }
 
     function resetView() {
+      focusX = null;
       view = null;
+      if (model && typeof model.onReset === "function") model.onReset();
       draw();
     }
 

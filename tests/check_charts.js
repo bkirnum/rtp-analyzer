@@ -252,6 +252,266 @@ test("a CSV without the chart columns is rejected", () => {
   assert.ok(parsed.error.indexOf("missing columns") !== -1);
 });
 
+const audioStream = { codec: "PCMU/8000", media_kind: "audio", clock_rate: 8000 };
+const videoStream = { codec: "H264/90000", media_kind: "video", clock_rate: 90000 };
+
+function audioFromSteps(steps) {
+  let capture = 0;
+  let rtp = 0;
+  let seq = 1000;
+  let ts = 80000;
+  return steps.map((step, index) => {
+    capture += step.dt;
+    rtp += step.tsDelta / 8000;
+    ts += step.tsDelta;
+    seq += step.gap;
+    return {
+      index: index,
+      captureS: capture,
+      rtpS: rtp,
+      seqGap: step.gap,
+      interarrivalS: step.dt,
+      timestamp: ts,
+      timestampDelta: step.tsDelta,
+      rtpDeltaS: step.tsDelta / 8000,
+      marker: 0,
+      sequence: seq,
+      payloadSize: 160,
+    };
+  });
+}
+
+function audioSteps(count, at) {
+  const steps = [];
+  for (let i = 0; i < count; i++) {
+    const spec = at(i) || {};
+    const gap = spec.gap !== undefined ? spec.gap : (i === 0 ? 0 : 1);
+    const packets = gap > 0 ? gap : 1;
+    steps.push({
+      dt: spec.dt !== undefined ? spec.dt : (i === 0 ? 0 : 0.02 * packets),
+      tsDelta: spec.tsDelta !== undefined ? spec.tsDelta : (i === 0 ? 0 : 160 * packets),
+      gap: gap,
+    });
+  }
+  return audioFromSteps(steps);
+}
+
+function videoFrames(frameCount, lateIndex, extra) {
+  const samples = [];
+  let seq = 1;
+  for (let frame = 0; frame < frameCount; frame++) {
+    const shift = lateIndex !== undefined && frame >= lateIndex ? extra : 0;
+    const timestamp = 900000 + frame * 3000;
+    const rtpS = (frame * 3000) / 90000;
+    for (let packet = 0; packet < 3; packet++) {
+      const captureS = frame / 30 + shift + packet * 0.001;
+      const prev = samples[samples.length - 1];
+      const tsDelta = prev ? timestamp - prev.timestamp : 0;
+      samples.push({
+        index: samples.length,
+        captureS: captureS,
+        rtpS: rtpS,
+        seqGap: prev ? 1 : 0,
+        interarrivalS: prev ? captureS - prev.captureS : 0,
+        timestamp: timestamp,
+        timestampDelta: tsDelta,
+        rtpDeltaS: tsDelta / 90000,
+        marker: packet === 2 ? 1 : 0,
+        sequence: seq,
+      });
+      seq += 1;
+    }
+  }
+  return samples;
+}
+
+function chartById(stream, samples, id) {
+  return charts.chartsFor(stream).find((item) => item.id === id).build(stream, samples);
+}
+
+test("flat 20 ms audio needs a stall past the published floors", () => {
+  const rules = charts.eventThresholds;
+  const scale = Math.max(0, 0.02 * rules.interarrivalRelativeFloor, rules.interarrivalAbsoluteFloorS);
+  const iaLimit = 0.02 + rules.interarrivalK * scale;
+  const exLimit = rules.excessK * rules.excessAbsoluteFloorS;
+  assert.ok(0.04 < iaLimit);
+  assert.ok(0.14 > iaLimit);
+  assert.ok(0.02 < exLimit);
+  assert.ok(0.12 > exLimit);
+  assert.strictEqual(rules.minObservations, 8);
+  assert.strictEqual(rules.lossMinPackets, 2);
+});
+
+test("a stall and a clean loss burst are separate events", () => {
+  const samples = audioSteps(60, (i) => {
+    if (i === 20) return { dt: 0.14 };
+    if (i === 40) return { gap: 5 };
+    return null;
+  });
+  const detected = charts.detectEvents(audioStream, samples);
+  assert.strictEqual(detected.summary.timingLevel, "packet");
+  assert.strictEqual(detected.congestion.length, 1);
+  const stall = detected.congestion[0];
+  assert.strictEqual(stall.startS, samples[19].captureS);
+  assert.strictEqual(stall.endS, samples[20].captureS);
+  assert.deepStrictEqual(stall.signals, ["interarrival"]);
+  assert.ok(Math.abs(stall.peakJitterMs - 7.5) < 1e-6);
+  assert.ok(Math.abs(stall.peakInterarrivalMs - 140) < 1e-6);
+  assert.strictEqual(stall.lostPackets, 0);
+  assert.strictEqual(detected.loss.length, 1);
+  assert.strictEqual(detected.loss[0].burstLength, 4);
+  assert.strictEqual(detected.loss[0].burstCount, 1);
+  assert.strictEqual(detected.loss[0].startS, samples[39].captureS);
+  assert.strictEqual(detected.loss[0].endS, samples[40].captureS);
+  assert.strictEqual(detected.summary.congestionCount, 1);
+  assert.ok(Math.abs(detected.summary.durationS - (samples[20].captureS - samples[19].captureS)) < 1e-9);
+  assert.strictEqual(detected.summary.lossBurstCount, 1);
+  assert.strictEqual(detected.summary.lostPackets, 4);
+  assert.ok(Math.abs(detected.summary.lossPercent - (100 * 4) / 64) < 1e-9);
+  assert.ok(detected.summaryText.indexOf("1 congestion event") !== -1);
+  assert.ok(detected.summaryText.indexOf("1 loss burst") !== -1);
+  assert.deepStrictEqual(detected.events.map((event) => event.kind), ["congestion", "loss"]);
+
+  const jitter = chartById(audioStream, samples, "jitter");
+  const sequence = chartById(audioStream, samples, "sequence-gaps");
+  const clock = chartById(audioStream, samples, "rtp-vs-capture");
+  jitter.modes[0].plots.forEach((plot) => {
+    assert.deepStrictEqual(plot.bands.map((band) => band.kind), ["congestion", "loss"]);
+    assert.strictEqual(plot.bands[0].x0, stall.startS);
+    assert.strictEqual(plot.bands[0].x1, stall.endS);
+    assert.strictEqual(plot.bands[0].label, "Congestion");
+    assert.strictEqual(plot.bands[0].swatch, "#b45309");
+    assert.strictEqual(plot.bands[1].label, "Loss burst");
+    assert.strictEqual(plot.bands[1].swatch, "#b42318");
+  });
+  assert.deepStrictEqual(sequence.plots[0].bands.map((band) => band.kind), ["congestion", "loss"]);
+  assert.deepStrictEqual(clock.plots[1].bands.map((band) => band.x0), [stall.startS, detected.loss[0].startS]);
+
+  const csv = audioCsv(samples.map((sample) => ({
+    ts: sample.timestamp,
+    seq: sample.sequence,
+    capture: sample.captureS,
+    rtp: sample.rtpS,
+    dt: sample.interarrivalS,
+    rtpDelta: sample.rtpDeltaS,
+    tsDelta: sample.timestampDelta,
+    gap: sample.seqGap,
+  })));
+  const parsed = charts.parseStreamCsv(csv);
+  const fromCsv = charts.detectEvents(audioStream, parsed.samples);
+  assert.strictEqual(fromCsv.congestion.length, 1);
+  assert.strictEqual(fromCsv.loss.length, 1);
+  assert.ok(Math.abs(fromCsv.congestion[0].peakJitterMs - 7.5) < 1e-6);
+  assert.strictEqual(fromCsv.loss[0].burstLength, 4);
+});
+
+test("sustained jitter flags without a single inter-arrival spike", () => {
+  const samples = audioSteps(76, (i) => (i >= 50 && i < 66) ? { dt: 0.05 } : null);
+  const detected = charts.detectEvents(audioStream, samples);
+  assert.strictEqual(detected.congestion.length, 1);
+  assert.deepStrictEqual(detected.congestion[0].signals, ["jitter"]);
+  assert.strictEqual(detected.congestion[0].lostPackets, 0);
+  assert.strictEqual(detected.loss.length, 0);
+  assert.ok(detected.congestion[0].peakJitterMs > 16);
+  assert.ok(detected.congestion[0].peakJitterMs < 30);
+  assert.ok(detected.congestion[0].startS > samples[50].captureS);
+  assert.ok(detected.congestion[0].endS < samples[75].captureS);
+});
+
+test("nearby stalls merge and distant stalls stay separate", () => {
+  const merged = charts.detectEvents(audioStream, audioSteps(55, (i) => (i === 30 || i === 32) ? { dt: 0.12 } : null));
+  assert.strictEqual(merged.congestion.length, 1);
+  assert.strictEqual(merged.loss.length, 0);
+  assert.deepStrictEqual(merged.congestion[0].signals, ["interarrival"]);
+  const apart = charts.detectEvents(audioStream, audioSteps(80, (i) => (i === 20 || i === 60) ? { dt: 0.12 } : null));
+  assert.strictEqual(apart.congestion.length, 2);
+  assert.ok(apart.congestion[1].startS - apart.congestion[0].endS > 0.4);
+});
+
+test("loss clusters need two packets, and a short stream still reports a burst", () => {
+  const clustered = charts.detectEvents(audioStream, audioSteps(40, (i) => (i === 10 || i === 12 || i === 30) ? { gap: 2 } : null));
+  assert.strictEqual(clustered.congestion.length, 0);
+  assert.strictEqual(clustered.loss.length, 1);
+  assert.strictEqual(clustered.loss[0].burstLength, 2);
+  assert.strictEqual(clustered.loss[0].burstCount, 2);
+  const burst = charts.detectEvents(audioStream, audioSteps(6, (i) => i === 4 ? { gap: 5 } : null));
+  assert.strictEqual(burst.congestion.length, 0);
+  assert.strictEqual(burst.loss.length, 1);
+  assert.strictEqual(burst.loss[0].burstLength, 4);
+  assert.ok(burst.summaryText.indexOf("No congestion events") === 0);
+  assert.ok(burst.summaryText.indexOf("1 loss burst") !== -1);
+  const oneGap = charts.detectEvents(audioStream, audioSteps(20, (i) => i === 8 ? { gap: 3 } : null));
+  assert.strictEqual(oneGap.congestion.length, 0);
+  assert.strictEqual(oneGap.loss.length, 1);
+  assert.strictEqual(oneGap.loss[0].burstLength, 2);
+  assert.strictEqual(oneGap.loss[0].burstCount, 1);
+  const none = charts.detectEvents(audioStream, []);
+  assert.strictEqual(none.summaryText, "No congestion events or loss bursts.");
+  const zoom = charts.focusWindow({ startS: 1, endS: 1.14 });
+  assert.ok(Math.abs(zoom.x0 - (1 - 0.084)) < 1e-9);
+  assert.ok(Math.abs(zoom.x1 - (1.14 + 0.084)) < 1e-9);
+});
+
+test("packets lost inside a congestion window are counted once", () => {
+  const samples = audioSteps(30, (i) => i === 12 ? { dt: 0.16, gap: 4, tsDelta: 160 } : null);
+  const detected = charts.detectEvents(audioStream, samples);
+  assert.strictEqual(detected.congestion.length, 1);
+  assert.ok(detected.congestion[0].signals.indexOf("interarrival") !== -1);
+  assert.strictEqual(detected.congestion[0].lostPackets, 3);
+  assert.strictEqual(detected.loss.length, 1);
+  assert.strictEqual(detected.loss[0].burstLength, 3);
+  assert.strictEqual(detected.summary.lostPackets, 3);
+  assert.ok(Math.abs(detected.summary.lossPercent - (100 * 3) / 33) < 1e-9);
+});
+
+test("mild audio jitter and one lost packet are not events", () => {
+  const samples = audioSteps(48, (i) => {
+    if (i === 20) return { gap: 2 };
+    if (i === 0) return null;
+    return { dt: 0.02 + Math.sin(i) * 0.002 };
+  });
+  const detected = charts.detectEvents(audioStream, samples);
+  assert.strictEqual(detected.congestion.length, 0);
+  assert.strictEqual(detected.loss.length, 0);
+  assert.strictEqual(detected.summaryText, "No congestion events or loss bursts.");
+  assert.strictEqual(chartById(audioStream, samples, "jitter").modes[0].plots[0].bands.length, 0);
+});
+
+test("a clean video frame comb is not congestion, and one late frame is", () => {
+  const clean = videoFrames(12);
+  const observations = charts.timingObservations(videoStream, clean);
+  assert.strictEqual(observations.level, "frame");
+  assert.strictEqual(observations.length, 11);
+  observations.forEach((obs) => {
+    assert.ok(Math.abs(obs.interarrivalS - 1 / 30) < 1e-9);
+  });
+  const quiet = charts.detectEvents(videoStream, clean);
+  assert.strictEqual(quiet.congestion.length, 0);
+  assert.strictEqual(quiet.loss.length, 0);
+  assert.strictEqual(quiet.summary.timingLevel, "frame");
+  const jitter = chartById(videoStream, clean, "jitter");
+  const packetGaps = jitter.modes[0].plots[0].series[0].points.map((point) => point.y);
+  assert.ok(packetGaps.some((y) => y < 2));
+  assert.ok(packetGaps.some((y) => y > 30));
+  jitter.modes.forEach((mode) => {
+    mode.plots.forEach((plot) => assert.strictEqual(plot.bands.length, 0));
+  });
+  assert.strictEqual(chartById(videoStream, clean, "sequence-gaps").plots[0].bands.length, 0);
+
+  const late = videoFrames(12, 8, 0.2);
+  const detected = charts.detectEvents(videoStream, late);
+  assert.strictEqual(detected.congestion.length, 1);
+  assert.strictEqual(detected.loss.length, 0);
+  assert.deepStrictEqual(detected.congestion[0].signals, ["interarrival"]);
+  assert.strictEqual(detected.congestion[0].startS, late[23].captureS);
+  assert.strictEqual(detected.congestion[0].endS, late[26].captureS);
+  assert.strictEqual(detected.congestion[0].lostPackets, 0);
+  const frames = chartById(videoStream, late, "jitter").modes.find((mode) => mode.id === "frames");
+  assert.strictEqual(frames.plots[0].bands.length, 1);
+  assert.strictEqual(frames.plots[0].bands[0].kind, "congestion");
+  assert.strictEqual(frames.plots[0].bands[0].x0, late[23].captureS);
+});
+
 if (failed) {
   console.error(failed + " chart test(s) failed");
   process.exit(1);
