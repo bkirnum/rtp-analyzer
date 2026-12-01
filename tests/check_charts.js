@@ -90,12 +90,20 @@ test("zoom, ticks, and nearest point", () => {
   assert.ok(padded[0] < 1 && padded[1] > 1);
 });
 
-test("opus clock stays 48 kHz when the name carries channels", () => {
-  const rate = charts.secondsPerTimestamp(
-    { codec: "opus/48000/2", clock_rate: 2, media_kind: "audio" },
-    [{ timestampDelta: 960, rtpDeltaS: 960 / 16000 }],
+test("opus uses the rtpmap clock, and 48 kHz when SDP did not name one", () => {
+  const playback = [{ timestampDelta: 960, rtpDeltaS: 960 / 16000 }];
+  assert.strictEqual(
+    charts.secondsPerTimestamp({ codec: "opus/48000/2", clock_rate: 48000, media_kind: "audio" }, playback),
+    1 / 48000,
   );
-  assert.strictEqual(rate, 1 / 48000);
+  assert.strictEqual(
+    charts.secondsPerTimestamp({ codec: "opus/48000/2", clock_rate: 0, media_kind: "audio" }, playback),
+    1 / 48000,
+  );
+  assert.strictEqual(
+    charts.secondsPerTimestamp({ codec: "opus", media_kind: "audio" }, playback),
+    1 / 48000,
+  );
 });
 
 test("registry filters by media and replaces by id", () => {
@@ -233,7 +241,7 @@ test("Opus TOC columns do not shift the chart fields", () => {
   assert.strictEqual(parsed.samples[1].opusChannels, 1);
   assert.strictEqual(parsed.samples[2].seqGap, 2);
   assert.ok(Number.isNaN(parsed.samples[2].opusMode));
-  const stream = { codec: "opus/48000/2", media_kind: "audio", clock_rate: 2 };
+  const stream = { codec: "opus/48000/2", media_kind: "audio", clock_rate: 48000 };
   const gaps = charts.chartsFor(stream).find((item) => item.id === "sequence-gaps").build(stream, parsed.samples);
   assert.strictEqual(gaps.counts.lost, 1);
   assert.strictEqual(1 / charts.secondsPerTimestamp(stream, parsed.samples), 48000);

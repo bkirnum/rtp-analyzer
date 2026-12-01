@@ -712,6 +712,7 @@ void session_initiation_protocol::parse_media_description(const std::string& med
 
 void session_initiation_protocol::codec_info(std::map<std::string, std::map<std::string, std::string>>& map_port_payload_type_codec, std::map<std::string, std::map<std::string, std::map<std::string, std::string>>>& map_payload_type_options) {
   try {
+   rtpmap_parameters_.clear();
    std::string rest = session_initiation_protocol_;
    std::string line;
    std::string media_type;
@@ -762,7 +763,10 @@ void session_initiation_protocol::codec_info(std::map<std::string, std::map<std:
          const std::string codec = rtpmap_codec + "/" + rtpmap_rate;
          map_port_payload_type_codec[port][payload_type] = codec;
          global_map_port_payload_type_codec_[port][payload_type] = codec;
-         if (!rtpmap_channels.empty()) map_payload_type_options[media_type][payload_type]["rtpmap_channels"] = rtpmap_channels;
+         if (!rtpmap_channels.empty()) {
+            rtpmap_parameters_[port][payload_type] = rtpmap_channels;
+            map_payload_type_options[media_type][payload_type]["rtpmap_channels"] = rtpmap_channels;
+         }
          if (rtpmap_codec == "EVS") {
             if (!rtpmap_rate.empty()) map_payload_type_options[media_type][payload_type]["sample_rate"] = rtpmap_rate;
             if (!rtpmap_channels.empty()) map_payload_type_options[media_type][payload_type]["channels"] = rtpmap_channels;

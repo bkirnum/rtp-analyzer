@@ -316,8 +316,11 @@ protected:
   std::string request_line_;
 public:
   void codec_info(std::map<std::string, std::map<std::string, std::string>>& map_port_payload_type_codec, std::map<std::string, std::map<std::string, std::map<std::string, std::string>>>& map_payload_type_options);
+  // port -> payload type -> rtpmap encoding parameters (the optional third field).
+  const std::map<std::string, std::map<std::string, std::string>>& rtpmap_parameters() const { return rtpmap_parameters_; }
 private:
   void parse_media_description(const std::string& media_description);
+  std::map<std::string, std::map<std::string, std::string>> rtpmap_parameters_;
 
 public:
   std::string& sip_sdp() { return session_initiation_protocol_; }

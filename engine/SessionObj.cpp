@@ -13,6 +13,7 @@
 #include "ContainerWAV.h"
 #include "SessionObj.h"
 #include "opus_toc.hpp"
+#include "rtpmap.hpp"
 
 std::map<std::string, std::string> global_map_payload_type_codec::map_;
 
@@ -345,14 +346,8 @@ media_stream::media_stream(std::shared_ptr<packet> packet, std::map<std::string,
     } else {
        if (map_media_type_payload_type_options_[media_type_][payload_type_].count("sample_rate")) sample_rate_ = stoi(map_media_type_payload_type_options_[media_type_][payload_type_]["sample_rate"]);
        else {
-          const auto slash = codec.rfind('/');
-          if (slash != std::string::npos && slash + 1 < codec.size()) {
-             try {
-                const int rate = stoi(codec.substr(slash + 1));
-                if (rate > 0) sample_rate_ = rate;
-             } catch (...) {
-             }
-          }
+          const int rate = rtpmap_clock_rate(codec);
+          if (rate > 0) sample_rate_ = rate;
        }
        if (map_media_type_payload_type_options_[media_type_][payload_type_].count("channels")) channels_ = stoi(map_media_type_payload_type_options_[media_type_][payload_type_]["channels"]);
     }

@@ -95,8 +95,10 @@ def main() -> int:
                     if abs(point["y"] - index * 0.02) > 1e-5:
                         return fail("wasm opus rtp time %s at packet %s" % (point["y"], index))
         opus = streams[fixture.OPUS_KEY]
-        if int(opus.get("clock_rate") or 0) not in (0, 2, 48000):
-            return fail("unexpected opus clock_rate field " + str(opus.get("clock_rate")))
+        if int(opus.get("clock_rate") or 0) != 48000:
+            return fail("opus clock_rate " + str(opus.get("clock_rate")) + ", expected 48000")
+        if opus.get("encoding_parameters") != "2":
+            return fail("opus encoding_parameters " + str(opus.get("encoding_parameters")) + ", expected 2")
     print("chart wasm ok")
     return 0
 

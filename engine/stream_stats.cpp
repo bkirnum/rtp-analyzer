@@ -2,6 +2,7 @@
 
 #include "audio_decode.hpp"
 #include "detect.hpp"
+#include "rtpmap.hpp"
 #include "Packet.h"
 #include "g711_tables.hpp"
 #include "opus_toc.hpp"
@@ -24,6 +25,7 @@ struct SeenStream {
   std::string dst_port;
   std::set<std::string> payload_types;
   std::map<std::string, std::string> sdp_codec_by_pt;
+  std::map<std::string, std::string> encoding_parameters_by_pt;
 };
 
 struct Resolved {
@@ -31,6 +33,7 @@ struct Resolved {
   std::string media_kind;
   bool has_override = false;
   std::map<std::string, std::string> options;
+  std::string encoding_parameters;
   double seconds_per_timestamp = 0;
   int sample_rate = 8000;
   int channels = 1;
@@ -122,13 +125,7 @@ bool is_dtls(const uint8_t* payload, size_t size) {
 }
 
 int clock_rate_of(const std::string& codec) {
-  const auto slash = codec.rfind('/');
-  if (slash == std::string::npos) return 0;
-  try {
-    return std::stoi(codec.substr(slash + 1));
-  } catch (...) {
-    return 0;
-  }
+  return rtpmap_clock_rate(codec);
 }
 
 std::string json_escape(const std::string& text) {
@@ -416,6 +413,7 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
 
   std::map<std::string, SeenStream> seen;
   std::map<std::string, std::map<std::string, std::string>> sdp_by_port;
+  std::map<std::string, std::map<std::string, std::string>> encoding_by_port;
   std::map<std::string, bool> encrypted_ports;
   std::string read_error;
   const bool scanned = read_capture_buffer(data, size, [&](const CapturePacketView& view) {
@@ -431,6 +429,7 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
         std::map<std::string, std::map<std::string, std::map<std::string, std::string>>> options;
         sip->codec_info(codecs, options);
         for (const auto& port : codecs) sdp_by_port[port.first] = port.second;
+        for (const auto& port : sip->rtpmap_parameters()) encoding_by_port[port.first] = port.second;
         for (const auto& entry : sip->map_port_encrypted()) encrypted_ports[entry.first] = entry.second;
       }
     }
@@ -454,6 +453,8 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
   for (auto& item : seen) {
     const auto sdp = sdp_by_port.find(item.second.dst_port);
     if (sdp != sdp_by_port.end()) item.second.sdp_codec_by_pt = sdp->second;
+    const auto parameters = encoding_by_port.find(item.second.dst_port);
+    if (parameters != encoding_by_port.end()) item.second.encoding_parameters_by_pt = parameters->second;
   }
 
   std::map<std::string, Resolved> resolved;
@@ -470,6 +471,8 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
         result.error += " for " + item.key;
         return result;
       }
+      RtpmapEncoding parsed;
+      if (parse_rtpmap_encoding(item.codec, parsed)) resolved_item.encoding_parameters = parsed.parameters;
       std::string kind;
       lookup_process_codec(resolved_item.codec, resolved_item.codec, kind);
       resolved_item.media_kind = kind;
@@ -478,6 +481,7 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
     } else {
       std::string primary;
       std::string primary_kind;
+      std::string primary_pt;
       bool any = false;
       for (const std::string& pt : found->second.payload_types) {
         std::string codec;
@@ -487,6 +491,7 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
         if (primary.empty() || is_sidecar_codec(primary)) {
           primary = codec;
           primary_kind = kind;
+          primary_pt = pt;
         }
       }
       if (!any || primary.empty()) {
@@ -499,13 +504,15 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
       }
       resolved_item.codec = primary;
       resolved_item.media_kind = primary_kind;
+      const auto parameters = found->second.encoding_parameters_by_pt.find(primary_pt);
+      if (parameters != found->second.encoding_parameters_by_pt.end()) {
+        resolved_item.encoding_parameters = parameters->second;
+      }
     }
     resolved_item.seconds_per_timestamp = process_seconds_per_timestamp(resolved_item.codec);
     process_stream_rate(resolved_item.codec, resolved_item.options, resolved_item.sample_rate, resolved_item.channels);
-    const int named_clock = clock_rate_of(resolved_item.codec);
     resolved_item.media_kind = resolved_item.media_kind.empty() ? "audio" : resolved_item.media_kind;
     resolved[item.key] = resolved_item;
-    (void)named_clock;
   }
 
   std::vector<LiveSession> sessions;
@@ -570,7 +577,8 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
       stream->summary.key = key;
       stream->summary.codec = item->second.codec;
       stream->summary.media_kind = stream->resolved.media_kind;
-      stream->summary.clock_rate = clock_rate_of(codec);
+      stream->summary.encoding_parameters = item->second.encoding_parameters;
+      stream->summary.clock_rate = clock_rate_of(rtpmap_with_parameters(item->second.codec, item->second.encoding_parameters));
       const auto encrypted = encrypted_ports.find(stream->dst_port);
       const bool payload_encrypted = encrypted != encrypted_ports.end() && encrypted->second;
       stream->opus_toc_columns = opus_toc_csv_enabled(stream->resolved.codec, payload_encrypted);
@@ -640,6 +648,7 @@ std::string process_result_json(const MemoryProcessResult& result) {
     out << ",\"average_bitrate_kbps\":" << format_fixed(stream.average_bitrate_kbps);
     out << ",\"payload_bytes\":" << stream.payload_bytes;
     out << ",\"clock_rate\":" << stream.clock_rate;
+    out << ",\"encoding_parameters\":" << json_escape(stream.encoding_parameters);
     out << ",\"csv_name\":" << json_escape(stream.csv_name);
     out << ",\"csv\":" << json_escape(stream.csv);
     out << ",\"media_name\":" << json_escape(stream.media_name);
