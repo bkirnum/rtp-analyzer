@@ -26,6 +26,8 @@ Opus streams whose payload is in the clear add five columns to each per-packet C
 
 A payload is in the clear when SDP did not mark the media port as SRTP. An `m=` line with `RTP/SAVP` or `RTP/SAVPF` (including `UDP/TLS/RTP/SAVPF`) is encrypted. `RTP/AVP` and `RTP/AVPF` are clear, and so is a stream with no SDP. The tool does not decrypt SRTP, so an encrypted Opus stream keeps the ordinary audio CSV and these columns are omitted. Other codecs are unchanged. The native tool and the browser module use the same columns.
 
+Every CSV column, the detect and process JSON fields (`clock_rate`, `encoding_parameters`, and the rest), and how to read each in-app chart are in [docs/csv-and-charts.md](docs/csv-and-charts.md).
+
 The tree is the July 2025 macOS app ("RTP Analyzer App") and its C++ engine. The engine sources match that drop, plus the standard headers required to compile with GCC and Apple Clang.
 
 ## Layout
@@ -46,8 +48,9 @@ sh web/build.sh
 python3 -m http.server 8000
 ```
 
-Open http://localhost:8000/web/ . Use **Open .pcap**, or **Load Linphone sample** when the server’s root is this repository. Tick the streams to keep and pick a codec when SDP did not supply one. **Process** runs only those streams and shows packet, loss, sequence, duplicate, out-of-order, duration, and jitter figures, plus charts of RTP time against capture time, sequence gaps, and inter-arrival jitter. Video jitter also has a per-frame view. The charts read the same per-packet columns as the CSV. Audio streams also play and download a WAV. G.711 WAV samples match the linear PCM `rtp_process` writes. EVS and EVRC show “decoding not supported yet”. Video stays charts, a CSV, and a raw payload. **Export selection JSON** is still the `rtp_process --select` input. Unticked rows are left out. `web/NOTICE` and `web/relink-ffmpeg.sh` cover the LGPL FFmpeg link.
+Open http://localhost:8000/web/ . Use **Open .pcap**, or **Load Linphone sample** when the server’s root is this repository. Tick the streams to keep and pick a codec when SDP did not supply one. **Process** runs only those streams and shows packet, loss, sequence, duplicate, out-of-order, duration, and jitter figures, plus charts of RTP time against capture time, sequence gaps, and inter-arrival jitter. Video jitter also has a per-frame view. The charts read the same per-packet columns as the CSV. [docs/csv-and-charts.md](docs/csv-and-charts.md) is the column list and the chart guide. Audio streams also play and download a WAV. G.711 WAV samples match the linear PCM `rtp_process` writes. EVS and EVRC show “decoding not supported yet”. Video stays charts, a CSV, and a raw payload. **Export selection JSON** is still the `rtp_process --select` input. Unticked rows are left out. `web/NOTICE` and `web/relink-ffmpeg.sh` cover the LGPL FFmpeg link.
 - `apps/macos/` — SwiftUI front end, Objective-C++ wrapper, unit/UI test targets, and the Xcode project. The app target synchronizes `engine/` so those sources stay in the Mac build. `detect.cpp` is excluded from that target so it is not linked with the app.
+- `docs/csv-and-charts.md` — every CSV column, the detect and process JSON fields, how to read the in-app charts, and how to register another chart.
 - `docs/portability.md` — Linux build result, Mac-only pieces, third-party libraries, leftover Dialogic/IPP comments, and how detection and processing fit together.
 - `tests/data/linphone_small.pcap` — first 776 packets of a 2012 Linphone lab capture, used by `tests/check_linphone_small.py`. Keep committed captures to one or two small files.
 
