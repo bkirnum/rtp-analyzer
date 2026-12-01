@@ -40,10 +40,19 @@
 // interarrivalS, timestamp, timestampDelta, rtpDeltaS, marker, sequence,
 // payloadSize, bitrateKbps, and, on a clear Opus CSV, opusMode,
 // opusBandwidth, opusSampleRateHz, opusFrameDurationMs, opusChannels.
-// A plot series kind is "line", "markers", or "stems". Set model.modes to
-// [{ id, label, plots }] when one chart has more than one view (the jitter
-// chart does this for video frames). Registering an id that already exists
-// replaces that chart.
+// A plot series kind is "line", "markers", or "stems". A plot may set bands
+// to [{ x0, x1, color, swatch, label, kind }] to shade a time window. color
+// is the fill and swatch is the legend chip. Set model.modes
+// to [{ id, label, plots }] when one chart has more than one view (the jitter
+// chart does this for video frames). model.focus { x0, x1 } opens zoomed to
+// that span. Registering an id that already exists replaces that chart.
+//
+// detectEvents(stream, samples) finds congestion and loss bursts from these
+// columns. Video congestion uses one observation per frame, on the same
+// grouping as the Frames view, so the intra-frame arrival comb is not a
+// spike. The built-in charts shade those windows. mount() lists them above
+// the tabs; choosing one sets model.focus. Add a kind in EVENT_STYLES when
+// a later pass detects something else. The charts only shade and list events.
 //
 // To use another CSV column, add it to COLUMN_FIELDS. The header text has
 // to match the engine, including the double space before
@@ -88,6 +97,37 @@
     arrival: "#0f6e56",
     expected: "#1f4b99",
     rfc: "#9a3412",
+    congestionBand: "rgba(180, 83, 9, 0.20)",
+    lossBand: "rgba(180, 35, 24, 0.18)",
+  };
+
+  // median + k * scale, with scale = max(MAD, fraction of the median, floor).
+  // MAD is the raw median absolute deviation. The floors keep a flat stream
+  // from flagging a one-sample wobble, and the inter-arrival rule also
+  // requires the extra delay (capture gap minus RTP gap) so a clean sequence
+  // gap is loss rather than congestion. Video does not use packet gaps: a
+  // frame's packets arrive together, and the next frame waits a frame period.
+  const EVENT_THRESHOLDS = {
+    minObservations: 8,
+    interarrivalK: 6,
+    interarrivalRelativeFloor: 0.35,
+    interarrivalAbsoluteFloorS: 0.005,
+    excessK: 6,
+    excessRelativeFloor: 0.5,
+    excessAbsoluteFloorS: 0.008,
+    jitterK: 8,
+    jitterRelativeFloor: 0.5,
+    jitterAbsoluteFloorMs: 2,
+    mergeIntervals: 3,
+    mergeFloorS: 0.1,
+    lossMergeIntervals: 4,
+    lossMergeFloorS: 0.1,
+    lossMinPackets: 2,
+  };
+
+  const EVENT_STYLES = {
+    congestion: { color: COLOR.congestionBand, swatch: "#b45309", label: "Congestion" },
+    loss: { color: COLOR.lossBand, swatch: "#b42318", label: "Loss burst" },
   };
 
   const registry = [];
@@ -276,9 +316,381 @@
     return (sorted[mid - 1] + sorted[mid]) / 2;
   }
 
+  function robustThreshold(values, k, relativeFloor, absoluteFloor) {
+    const finite = values.filter((value) => Number.isFinite(value));
+    const center = median(finite);
+    if (center === null) return { median: 0, mad: 0, scale: absoluteFloor, threshold: Infinity };
+    const mad = median(finite.map((value) => Math.abs(value - center))) || 0;
+    const scale = Math.max(mad, Math.abs(center) * relativeFloor, absoluteFloor);
+    return { median: center, mad: mad, scale: scale, threshold: center + k * scale };
+  }
+
+  function positiveMedian(values) {
+    const usable = values.filter((value) => Number.isFinite(value) && value > 0);
+    const center = median(usable);
+    return center && center > 0 ? center : 0.02;
+  }
+
+  function packetObservations(samples, seconds) {
+    let jitter = 0;
+    const out = [];
+    for (let i = 1; i < samples.length; i++) {
+      const sample = samples[i];
+      if (!Number.isFinite(sample.captureS) || !Number.isFinite(sample.interarrivalS)) continue;
+      const timestampDelta = Number.isFinite(sample.timestampDelta) ? sample.timestampDelta : 0;
+      const d = sample.interarrivalS / seconds - timestampDelta;
+      jitter += (Math.abs(d) - jitter) / 16;
+      const rtpDeltaS = timestampDelta * seconds;
+      const reorder = timestampDelta < 0;
+      out.push({
+        index: i,
+        captureS: sample.captureS,
+        prevCaptureS: samples[i - 1].captureS,
+        interarrivalS: sample.interarrivalS,
+        rtpDeltaS: rtpDeltaS,
+        excessS: reorder ? 0 : sample.interarrivalS - rtpDeltaS,
+        rfcMs: jitter * seconds * 1000,
+        reorder: reorder,
+      });
+    }
+    out.level = "packet";
+    return out;
+  }
+
+  function frameObservations(samples, seconds) {
+    const frames = groupFrames(samples);
+    const out = [];
+    let jitter = 0;
+    for (let i = 1; i < frames.length; i++) {
+      const current = frames[i].last;
+      const previous = frames[i - 1].last;
+      if (!current || !previous || !Number.isFinite(current.captureS) || !Number.isFinite(previous.captureS)) continue;
+      const interarrivalS = current.captureS - previous.captureS;
+      const rtpDeltaS = Number.isFinite(frames[i].rtpS) && Number.isFinite(frames[i - 1].rtpS)
+        ? frames[i].rtpS - frames[i - 1].rtpS
+        : 0;
+      const ticks = seconds > 0 ? rtpDeltaS / seconds : 0;
+      const d = seconds > 0 ? interarrivalS / seconds - ticks : 0;
+      jitter += (Math.abs(d) - jitter) / 16;
+      const reorder = rtpDeltaS < 0;
+      out.push({
+        index: current.index,
+        captureS: current.captureS,
+        prevCaptureS: previous.captureS,
+        interarrivalS: interarrivalS,
+        rtpDeltaS: rtpDeltaS,
+        excessS: reorder ? 0 : interarrivalS - rtpDeltaS,
+        rfcMs: jitter * seconds * 1000,
+        reorder: reorder,
+      });
+    }
+    out.level = "frame";
+    return out;
+  }
+
+  function timingObservations(stream, samples) {
+    const seconds = secondsPerTimestamp(stream, samples || []);
+    if (stream && stream.media_kind === "video") return frameObservations(samples || [], seconds);
+    return packetObservations(samples || [], seconds);
+  }
+
+  function packetsLostBetween(samples, startS, endS) {
+    let lost = 0;
+    const lo = Math.min(startS, endS);
+    const hi = Math.max(startS, endS);
+    for (let i = 1; i < samples.length; i++) {
+      const sample = samples[i];
+      if (!(sample.seqGap > 1) || !Number.isFinite(sample.captureS)) continue;
+      if (sample.captureS > lo + 1e-9 && sample.captureS <= hi + 1e-6) lost += sample.seqGap - 1;
+    }
+    return lost;
+  }
+
+  function detectCongestion(stream, samples, thresholds) {
+    const observations = timingObservations(stream, samples);
+    if (observations.length < thresholds.minObservations) {
+      return { events: [], level: observations.level, intervalS: positiveMedian(observations.map((obs) => obs.interarrivalS)) };
+    }
+    const ia = robustThreshold(
+      observations.map((obs) => obs.interarrivalS),
+      thresholds.interarrivalK,
+      thresholds.interarrivalRelativeFloor,
+      thresholds.interarrivalAbsoluteFloorS,
+    );
+    const ex = robustThreshold(
+      observations.filter((obs) => !obs.reorder).map((obs) => obs.excessS),
+      thresholds.excessK,
+      thresholds.excessRelativeFloor,
+      thresholds.excessAbsoluteFloorS,
+    );
+    const rfc = robustThreshold(
+      observations.map((obs) => obs.rfcMs),
+      thresholds.jitterK,
+      thresholds.jitterRelativeFloor,
+      thresholds.jitterAbsoluteFloorMs,
+    );
+    const intervalS = positiveMedian(observations.map((obs) => obs.interarrivalS));
+    const mergeGap = Math.max(thresholds.mergeFloorS, thresholds.mergeIntervals * intervalS);
+    const spikes = [];
+    observations.forEach((obs, index) => {
+      const signals = [];
+      const late = !obs.reorder
+        && obs.interarrivalS > ia.threshold
+        && obs.excessS > ex.threshold;
+      if (late) signals.push("interarrival");
+      if (obs.rfcMs > rfc.threshold) signals.push("jitter");
+      if (signals.length) spikes.push({ index: index, obs: obs, signals: signals });
+    });
+    const events = [];
+    let group = [];
+    function flush() {
+      if (!group.length) return;
+      const first = group[0];
+      const last = group[group.length - 1];
+      let startS = first.obs.prevCaptureS;
+      let endS = last.obs.captureS;
+      if (endS < startS) {
+        const swap = startS;
+        startS = endS;
+        endS = swap;
+      }
+      if (endS - startS < 1e-6) endS = startS + 0.001;
+      let peakJitterMs = 0;
+      let peakInterarrivalMs = 0;
+      const signals = [];
+      for (let i = first.index; i <= last.index; i++) {
+        const obs = observations[i];
+        if (obs.rfcMs > peakJitterMs) peakJitterMs = obs.rfcMs;
+        if (obs.interarrivalS * 1000 > peakInterarrivalMs) peakInterarrivalMs = obs.interarrivalS * 1000;
+      }
+      group.forEach((spike) => {
+        spike.signals.forEach((signal) => {
+          if (signals.indexOf(signal) === -1) signals.push(signal);
+        });
+      });
+      events.push({
+        kind: "congestion",
+        startS: startS,
+        endS: endS,
+        peakJitterMs: peakJitterMs,
+        peakInterarrivalMs: peakInterarrivalMs,
+        lostPackets: packetsLostBetween(samples, startS, endS),
+        signals: signals,
+      });
+      group = [];
+    }
+    spikes.forEach((spike) => {
+      if (!group.length) {
+        group.push(spike);
+        return;
+      }
+      const previous = group[group.length - 1];
+      if (spike.obs.prevCaptureS <= previous.obs.captureS + mergeGap) group.push(spike);
+      else {
+        flush();
+        group.push(spike);
+      }
+    });
+    flush();
+    return { events: events, level: observations.level, intervalS: intervalS };
+  }
+
+  function detectLossBursts(samples, intervalS, thresholds) {
+    const gaps = [];
+    const rows = samples || [];
+    for (let i = 1; i < rows.length; i++) {
+      const gap = rows[i].seqGap;
+      if (!(gap > 1) || !Number.isFinite(rows[i].captureS) || !Number.isFinite(rows[i - 1].captureS)) continue;
+      gaps.push({
+        captureS: rows[i].captureS,
+        prevCaptureS: rows[i - 1].captureS,
+        lost: gap - 1,
+        gap: gap,
+      });
+    }
+    const mergeGap = Math.max(thresholds.lossMergeFloorS, thresholds.lossMergeIntervals * (intervalS > 0 ? intervalS : 0.02));
+    const bursts = [];
+    let current = null;
+    function commit() {
+      if (!current) return;
+      if (current.burstLength >= thresholds.lossMinPackets) {
+        if (current.endS < current.startS) {
+          const swap = current.startS;
+          current.startS = current.endS;
+          current.endS = swap;
+        }
+        if (current.endS - current.startS < 1e-6) current.endS = current.startS + 0.001;
+        current.lostPackets = current.burstLength;
+        bursts.push(current);
+      }
+      current = null;
+    }
+    gaps.forEach((gap) => {
+      if (current && gap.prevCaptureS <= current.endS + mergeGap) {
+        current.endS = Math.max(current.endS, gap.captureS);
+        current.burstLength += gap.lost;
+        current.burstCount += 1;
+        current.peakGap = Math.max(current.peakGap, gap.gap);
+      } else {
+        commit();
+        current = {
+          kind: "loss",
+          startS: gap.prevCaptureS,
+          endS: gap.captureS,
+          burstLength: gap.lost,
+          burstCount: 1,
+          peakGap: gap.gap,
+          lostPackets: gap.lost,
+        };
+      }
+    });
+    commit();
+    return bursts;
+  }
+
+  function highlightedLoss(samples, events) {
+    let lost = 0;
+    const rows = samples || [];
+    for (let i = 1; i < rows.length; i++) {
+      const sample = rows[i];
+      if (!(sample.seqGap > 1) || !Number.isFinite(sample.captureS)) continue;
+      const inside = events.some((event) => sample.captureS > event.startS + 1e-9 && sample.captureS <= event.endS + 1e-6);
+      if (inside) lost += sample.seqGap - 1;
+    }
+    return lost;
+  }
+
+  function formatSummaryText(summary) {
+    if (!summary.congestionCount && !summary.lossBurstCount) return "No congestion events or loss bursts.";
+    const loss = summary.lossBurstCount + " loss "
+      + (summary.lossBurstCount === 1 ? "burst" : "bursts")
+      + " · loss " + summary.lossPercent.toFixed(1) + "%";
+    if (!summary.congestionCount) return "No congestion events · " + loss;
+    return summary.congestionCount + " congestion "
+      + (summary.congestionCount === 1 ? "event" : "events")
+      + " · " + formatDuration(summary.durationS) + " total · worst peak " + formatMs(summary.worstPeakJitterMs)
+      + " · worst inter-arrival " + formatMs(summary.worstInterarrivalMs)
+      + " · " + loss;
+  }
+
+  function detectEvents(stream, samples, thresholds) {
+    const rules = thresholds || EVENT_THRESHOLDS;
+    const rows = samples || [];
+    const congestion = detectCongestion(stream || {}, rows, rules);
+    const loss = detectLossBursts(rows, congestion.intervalS, rules);
+    const events = congestion.events.concat(loss).sort((a, b) => a.startS - b.startS || (a.kind === b.kind ? 0 : a.kind === "congestion" ? -1 : 1));
+    let durationS = 0;
+    let worstPeakJitterMs = null;
+    let worstInterarrivalMs = null;
+    congestion.events.forEach((event) => {
+      durationS += Math.max(0, event.endS - event.startS);
+      if (worstPeakJitterMs === null || event.peakJitterMs > worstPeakJitterMs) worstPeakJitterMs = event.peakJitterMs;
+      if (worstInterarrivalMs === null || event.peakInterarrivalMs > worstInterarrivalMs) worstInterarrivalMs = event.peakInterarrivalMs;
+    });
+    const lostPackets = highlightedLoss(rows, events);
+    const receivedPackets = rows.length;
+    const lossPercent = receivedPackets + lostPackets > 0 ? (100 * lostPackets) / (receivedPackets + lostPackets) : 0;
+    const summary = {
+      congestionCount: congestion.events.length,
+      durationS: durationS,
+      worstPeakJitterMs: worstPeakJitterMs,
+      worstInterarrivalMs: worstInterarrivalMs,
+      lossBurstCount: loss.length,
+      lostPackets: lostPackets,
+      receivedPackets: receivedPackets,
+      lossPercent: lossPercent,
+      timingLevel: congestion.level,
+    };
+    return {
+      congestion: congestion.events,
+      loss: loss,
+      events: events,
+      summary: summary,
+      summaryText: formatSummaryText(summary),
+    };
+  }
+
+  function eventBands(detected) {
+    return (detected.events || []).map((event) => {
+      const style = EVENT_STYLES[event.kind] || { color: COLOR.congestionBand, swatch: "#b45309", label: event.kind || "Event" };
+      return {
+        x0: event.startS,
+        x1: event.endS,
+        color: style.color,
+        swatch: style.swatch,
+        label: style.label,
+        kind: event.kind,
+      };
+    });
+  }
+
+  function focusWindow(event) {
+    const span = Math.max(event.endS - event.startS, 0.02);
+    const pad = Math.max(span * 0.6, 0.04);
+    return { x0: event.startS - pad, x1: event.endS + pad };
+  }
+
+  function formatEventLabel(event) {
+    const span = event.startS.toFixed(3) + "–" + event.endS.toFixed(3) + " s";
+    if (event.kind === "loss") {
+      const gaps = event.burstCount === 1 ? "1 gap" : event.burstCount + " gaps";
+      return "Loss burst " + span + " · " + event.burstLength + " packets · " + gaps;
+    }
+    let via = "inter-arrival";
+    if (event.signals && event.signals.indexOf("interarrival") !== -1 && event.signals.indexOf("jitter") !== -1) via = "inter-arrival and jitter";
+    else if (event.signals && event.signals.indexOf("jitter") !== -1) via = "jitter";
+    return "Congestion " + span
+      + " · peak jitter " + formatMs(event.peakJitterMs)
+      + " · inter-arrival " + formatMs(event.peakInterarrivalMs)
+      + " · " + via
+      + " · " + event.lostPackets + " lost";
+  }
+
+  function renderEventList(detected, onSelect) {
+    const box = document.createElement("div");
+    box.className = "chart-events";
+    const summary = document.createElement("p");
+    summary.className = "chart-event-summary";
+    summary.textContent = detected.summaryText;
+    box.appendChild(summary);
+    const buttons = [];
+    if (detected.events.length) {
+      const hint = document.createElement("p");
+      hint.className = "chart-event-hint";
+      hint.textContent = "Click an event to zoom the charts to it. Reset view, the wheel, or a drag clears that zoom.";
+      const list = document.createElement("ul");
+      detected.events.forEach((event, index) => {
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = formatEventLabel(event);
+        button.setAttribute("aria-pressed", "false");
+        button.addEventListener("click", () => onSelect(index));
+        buttons.push(button);
+        item.appendChild(button);
+        list.appendChild(item);
+      });
+      box.append(hint, list);
+    }
+    return {
+      element: box,
+      setSelected(index) {
+        buttons.forEach((button, buttonIndex) => {
+          button.setAttribute("aria-pressed", buttonIndex === index ? "true" : "false");
+        });
+      },
+    };
+  }
+
   function formatMs(value) {
     if (!Number.isFinite(value)) return "n/a";
     return value.toFixed(1) + " ms";
+  }
+
+  function formatDuration(seconds) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return "0 ms";
+    if (seconds < 1) return Math.round(seconds * 1000) + " ms";
+    return seconds.toFixed(2) + " s";
   }
 
   function appliesToMedia(kinds) {
@@ -304,23 +716,26 @@
       x: sample.captureS,
       y: (sample.captureS - sample.rtpS) * 1000,
     }));
+    const plots = [
+      {
+        xLabel: "Capture time (s)",
+        yLabel: "RTP time (s)",
+        guides: [{ type: "identity", label: "y = x" }],
+        series: [{ name: "RTP time", color: COLOR.rtp, kind: "line", points: rtp }],
+      },
+      {
+        xLabel: "Capture time (s)",
+        yLabel: "Capture - RTP (ms)",
+        guides: [{ type: "horizontal", y: 0, label: "zero" }],
+        series: [{ name: "Capture - RTP", color: COLOR.diff, kind: "line", points: diff }],
+      },
+    ];
+    const bands = eventBands(detectEvents(stream, samples));
+    plots.forEach((plot) => { plot.bands = bands; });
     return {
       summary: "RTP clock " + clockLabel(stream, samples) + " · capture - RTP at the end is " + formatMs(endMs),
-      caption: "RTP time is the unwrapped timestamp minus the first timestamp, divided by the RTP clock. Opus is always 48 kHz, including when the audio rate or channel count differs. The dashed line is capture time = RTP time. The lower plot is capture time minus RTP time; a climb there is the capture clock pulling ahead of RTP, which is usually the machine and not the media clock.",
-      plots: [
-        {
-          xLabel: "Capture time (s)",
-          yLabel: "RTP time (s)",
-          guides: [{ type: "identity", label: "y = x" }],
-          series: [{ name: "RTP time", color: COLOR.rtp, kind: "line", points: rtp }],
-        },
-        {
-          xLabel: "Capture time (s)",
-          yLabel: "Capture - RTP (ms)",
-          guides: [{ type: "horizontal", y: 0, label: "zero" }],
-          series: [{ name: "Capture - RTP", color: COLOR.diff, kind: "line", points: diff }],
-        },
-      ],
+      caption: "RTP time is the unwrapped timestamp minus the first timestamp, divided by the RTP clock. Opus is always 48 kHz, including when the audio rate or channel count differs. The dashed line is capture time = RTP time. The lower plot is capture time minus RTP time; a climb there is the capture clock pulling ahead of RTP, which is usually the machine and not the media clock. Amber and red bands are the congestion events and loss bursts listed above the tabs.",
+      plots: plots,
     };
   }
 
@@ -358,18 +773,20 @@
       { name: "Out of order", color: COLOR.reorder, kind: "stems", points: buckets.reorder },
       { name: "Duplicate", color: COLOR.duplicate, kind: "stems", points: buckets.duplicate },
     ];
+    const plots = [
+      {
+        xLabel: "Capture time (s)",
+        yLabel: "Delta from expected",
+        guides: [{ type: "horizontal", y: 0 }],
+        series: series,
+        bands: eventBands(detectEvents(stream, samples)),
+      },
+    ];
     return {
       summary: "Lost " + lost + " · Out of order " + outOfOrder + " · Duplicates " + duplicates,
-      caption: "Each point is this sequence number minus the next one that was expected. 0 was in order. A positive point is that many lost packets. A negative point is out of order, and a duplicate of the previous packet sits at -1. The 16-bit wrap is the one already applied in the Sequence Gap column.",
+      caption: "Each point is this sequence number minus the next one that was expected. 0 was in order. A positive point is that many lost packets. A negative point is out of order, and a duplicate of the previous packet sits at -1. The 16-bit wrap is the one already applied in the Sequence Gap column. Amber bands mark congestion. Red bands mark a loss burst of at least two packets.",
       counts: { lost: lost, outOfOrder: outOfOrder, duplicates: duplicates, inOrder: inOrder },
-      plots: [
-        {
-          xLabel: "Capture time (s)",
-          yLabel: "Delta from expected",
-          guides: [{ type: "horizontal", y: 0 }],
-          series: series,
-        },
-      ],
+      plots: plots,
     };
   }
 
@@ -422,8 +839,12 @@
       });
     }
     const videoNote = stream && stream.media_kind === "video"
-      ? " Video packets of one frame arrive together, so the Frames view groups them. A frame ends when the timestamp changes or the marker bit is set, and the gap is measured on the last packet of each frame. The dashed line is the RTP timestamp gap for that same pair of frames."
-      : "";
+      ? " Video packets of one frame arrive together, so the Frames view groups them. A frame ends when the timestamp changes or the marker bit is set, and the gap is measured on the last packet of each frame. The dashed line is the RTP timestamp gap for that same pair of frames. Congestion on video is judged from those frame intervals, so the packet comb is not a spike. Amber bands are those windows and red bands are loss bursts."
+      : " Amber bands are intervals where the inter-arrival or the RFC 3550 trace rises above this stream's own baseline. Red bands are loss bursts.";
+    const bands = eventBands(detectEvents(stream, samples));
+    modes.forEach((mode) => {
+      (mode.plots || []).forEach((plot) => { plot.bands = bands; });
+    });
     return {
       summary: "Median packet gap " + formatMs(median(arrivalValues)) + frameSummary,
       caption: "Inter-arrival is the capture-time gap since the previous packet. RFC 3550 jitter is the smoothed estimate from those gaps and the timestamp deltas, using the same running formula as the summary, drawn on its own scale so a few milliseconds of jitter is not flattened by the packet period." + videoNote,
@@ -481,15 +902,29 @@
       container.appendChild(section);
       return;
     }
+    const detected = detectEvents(stream || {}, parsed.samples);
+    let focus = null;
+    let tabIndex = 0;
+    let eventList = null;
+    function clearFocus() {
+      focus = null;
+      if (eventList) eventList.setSelected(-1);
+    }
+    eventList = renderEventList(detected, (index) => {
+      focus = focusWindow(detected.events[index]);
+      eventList.setSelected(index);
+      show(tabIndex);
+    });
     const tabs = document.createElement("div");
     tabs.className = "chart-tabs";
     tabs.setAttribute("role", "tablist");
     const panel = document.createElement("div");
     panel.className = "chart-panel";
-    section.append(tabs, panel);
+    section.append(eventList.element, tabs, panel);
     container.appendChild(section);
     let current = null;
     function show(index) {
+      tabIndex = index;
       if (current && current.destroy) current.destroy();
       current = null;
       Array.from(tabs.children).forEach((button, buttonIndex) => {
@@ -498,6 +933,9 @@
       panel.replaceChildren();
       try {
         const model = charts[index].build(stream || {}, parsed.samples);
+        if (focus) model.focus = { x0: focus.x0, x1: focus.x1 };
+        model.onReset = clearFocus;
+        model.onViewChange = clearFocus;
         current = renderer().mountChart(panel, model);
       } catch (error) {
         const note = document.createElement("p");
@@ -527,6 +965,10 @@
     groupFrames: groupFrames,
     framePoints: framePoints,
     rfc3550: rfc3550,
+    timingObservations: timingObservations,
+    detectEvents: detectEvents,
+    eventThresholds: EVENT_THRESHOLDS,
+    focusWindow: focusWindow,
     mount: mount,
     columnFields: COLUMN_FIELDS,
   };
