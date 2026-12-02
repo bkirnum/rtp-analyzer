@@ -253,6 +253,250 @@ def fec_capture():
     return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", 5006, media)
 
 
+def bits_to_bytes(bits):
+    if len(bits) % 8:
+        raise RuntimeError("bit length " + str(len(bits)))
+    out = bytearray()
+    for index in range(0, len(bits), 8):
+        value = 0
+        for bit in bits[index:index + 8]:
+            value = (value << 1) | (1 if bit else 0)
+        out.append(value)
+    return bytes(out)
+
+
+def rfc_mask(offsets):
+    need = max(offsets) if offsets else 0
+    if need >= 110:
+        raise RuntimeError("rfc mask too long")
+    length = 15 if need < 15 else 46 if need < 46 else 110
+    bits = [0] * length
+    for offset in offsets:
+        bits[offset] = 1
+    blocks = 1 if length == 15 else 2 if length == 46 else 3
+    chunk = [1 if blocks > 1 else 0] + bits[0:15]
+    out = bytearray(bits_to_bytes(chunk))
+    if blocks > 1:
+        out += bits_to_bytes([1 if blocks > 2 else 0] + bits[15:46])
+    if blocks > 2:
+        out += bits_to_bytes(bits[46:110])
+    return bytes(out)
+
+
+def draft_mask(offsets):
+    need = max(offsets) if offsets else 0
+    if need >= 109:
+        raise RuntimeError("draft mask too long")
+    length = 15 if need < 15 else 46 if need < 46 else 109
+    bits = [0] * length
+    for offset in offsets:
+        bits[offset] = 1
+    blocks = 1 if length == 15 else 2 if length == 46 else 3
+    chunk = [1 if blocks == 1 else 0] + bits[0:15]
+    out = bytearray(bits_to_bytes(chunk))
+    if blocks > 1:
+        out += bits_to_bytes([1 if blocks == 2 else 0] + bits[15:46])
+    if blocks > 2:
+        out += bits_to_bytes([1] + bits[46:109])
+    return bytes(out)
+
+
+def rtp_csrc(pt, seq, timestamp, ssrc, csrcs, payload):
+    header = struct.pack(">BBHII", 0x80 | (len(csrcs) & 0x0F), pt & 0x7F, seq & 0xFFFF, timestamp & 0xFFFFFFFF, ssrc)
+    for csrc in csrcs:
+        header += struct.pack(">I", csrc)
+    return header + payload
+
+
+def rfc_flex_mask(sn_base, offsets):
+    return struct.pack(">BBHIH", 0x00, 0x00, 0, 0, sn_base & 0xFFFF) + rfc_mask(offsets)
+
+
+def rfc_flex_ld(sn_base, columns, rows):
+    return struct.pack(">BBHIHBB", 0x40, 0x00, 0, 0, sn_base & 0xFFFF, columns & 0xFF, rows & 0xFF)
+
+
+def rfc_flex_retx(seq, media_ssrc):
+    return struct.pack(">BBHII", 0x80, 0x00, seq & 0xFFFF, 0, media_ssrc)
+
+
+def draft_flex_ld(groups):
+    head = struct.pack(">BBHIB", 0x40, 0x00, 0, 0, len(groups)) + b"\x00\x00\x00"
+    body = b""
+    for ssrc, sn_base, columns, rows in groups:
+        body += struct.pack(">IHBB", ssrc, sn_base & 0xFFFF, columns & 0xFF, rows & 0xFF)
+    return head + body
+
+
+def draft_flex_mask(groups):
+    head = struct.pack(">BBHIB", 0x00, 0x00, 0, 0, len(groups)) + b"\x00\x00\x00"
+    body = b""
+    for ssrc, sn_base, offsets in groups:
+        body += struct.pack(">IH", ssrc, sn_base & 0xFFFF) + draft_mask(offsets)
+    return head + body
+
+
+def flex_sdp(port, lines, groups):
+    sdp = [
+        "v=0",
+        "o=- 1 1 IN IP4 10.1.0.1",
+        "s=-",
+        "c=IN IP4 10.1.0.2",
+        "t=0 0",
+        "m=video %d RTP/AVPF 96 99" % port,
+        "a=rtpmap:96 VP8/90000",
+        "a=rtcp-fb:96 nack",
+    ]
+    sdp.extend(lines)
+    for media, repair in groups:
+        sdp.append("a=ssrc-group:FEC-FR %d %d" % (media, repair))
+    return sdp
+
+
+def add_media(items, t0, port, ssrc, rows):
+    for seq, timestamp, offset in rows:
+        items.append((t0 + offset, ipv4_udp(
+            "10.1.0.1", "10.1.0.2", 40000, port, rtp(96, seq, timestamp, ssrc, b"\x10\x00\x00\x00"),
+        )))
+
+
+def add_flex(items, t0, port, repair, offset, packet):
+    items.append((t0 + offset, ipv4_udp("10.1.0.1", "10.1.0.2", 40000, port, packet)))
+
+
+def flex_single_capture():
+    port, media, repair = 5010, 48, 49
+    sdp = flex_sdp(port, ["a=rtpmap:99 flexfec/90000", "a=fmtp:99 repair-window=1000000"], [(media, repair)])
+    t0 = 1001.0
+    items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(sdp)))]
+    add_media(items, t0, port, media, [(10, 0, 0.000), (11, 3000, 0.020), (12, 6000, 0.040), (14, 12000, 0.060)])
+    items.append((t0 + 0.070, ipv4_udp("10.1.0.2", "10.1.0.1", 5003, 40000, rtcp_nack(99, media, [(13, 0)]))))
+    add_flex(items, t0, port, repair, 0.100, rtp_csrc(99, 1, 0, repair, [media], rfc_flex_mask(10, [0, 1, 2, 3, 4])))
+    return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, media)
+
+
+def flex_k_capture():
+    port, media, repair = 5012, 60, 61
+    sdp = flex_sdp(port, ["a=rtpmap:99 flexfec/90000", "a=fmtp:99 repair-window=2000000"], [(media, repair)])
+    t0 = 1001.0
+    items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(sdp)))]
+    present = [seq for seq in range(300, 318) if seq != 316]
+    add_media(items, t0, port, media, [(seq, index * 3000, index * 0.020) for index, seq in enumerate(present)])
+    add_flex(items, t0, port, repair, 0.340, rtp_csrc(99, 1, 0, repair, [media], rfc_flex_mask(300, [0, 16])))
+    return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, media)
+
+
+def flex_draft_k_capture():
+    port, media, repair = 5014, 62, 63
+    sdp = flex_sdp(port, ["a=rtpmap:99 flexfec-03/90000", "a=fmtp:99 repair-window=2000000"], [(media, repair)])
+    t0 = 1001.0
+    items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(sdp)))]
+    present = [seq for seq in range(300, 318) if seq != 316]
+    add_media(items, t0, port, media, [(seq, index * 3000, index * 0.020) for index, seq in enumerate(present)])
+    add_flex(items, t0, port, repair, 0.340, rtp(99, 1, 0, repair, draft_flex_mask([(media, 300, [0, 16])])))
+    return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, media)
+
+
+def flex_multi_capture(block_b):
+    port, media_a, media_b, repair = 5016, 80, 81, 82
+    sdp = flex_sdp(port, ["a=rtpmap:99 flexfec-03/90000", "a=fmtp:99 repair-window=1000000"], [(media_a, repair), (media_b, repair)])
+    t0 = 1001.0
+    items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(sdp)))]
+    add_media(items, t0, port, media_a, [(10, 0, 0.000), (11, 3000, 0.020), (12, 6000, 0.040), (14, 12000, 0.060)])
+    if block_b:
+        add_media(items, t0, port, media_b, [(1, 0, 0.000), (3, 6000, 0.040)])
+    else:
+        add_media(items, t0, port, media_b, [(1, 0, 0.000), (2, 3000, 0.020), (3, 6000, 0.040)])
+    payload = draft_flex_mask([(media_a, 10, [0, 1, 2, 3, 4]), (media_b, 1, [0, 1, 2])])
+    add_flex(items, t0, port, repair, 0.100, rtp(99, 1, 0, repair, payload))
+    return (
+        pcap(items),
+        key_for("10.1.0.1", 40000, "10.1.0.2", port, media_a),
+        key_for("10.1.0.1", 40000, "10.1.0.2", port, media_b),
+    )
+
+
+def flex_draft_row_capture():
+    port, media, repair = 5030, 100, 101
+    sdp = flex_sdp(port, ["a=rtpmap:99 flexfec-03/90000", "a=fmtp:99 repair-window=1000000"], [(media, repair)])
+    t0 = 1001.0
+    items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(sdp)))]
+    add_media(items, t0, port, media, [(10, 0, 0.000), (11, 3000, 0.020), (12, 6000, 0.040), (14, 12000, 0.060)])
+    add_flex(items, t0, port, repair, 0.080, rtp(99, 1, 0, repair, draft_flex_ld([(media, 10, 5, 0)])))
+    return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, media)
+
+
+def flex_long_capture(encoding):
+    port, media, repair = (5026, 96, 97) if encoding == "rfc" else (5028, 98, 99)
+    name = "flexfec/90000" if encoding == "rfc" else "flexfec-03/90000"
+    sdp = flex_sdp(port, ["a=rtpmap:99 " + name, "a=fmtp:99 repair-window=2000000"], [(media, repair)])
+    t0 = 1001.0
+    items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(sdp)))]
+    add_media(items, t0, port, media, [(400, 0, 0.000), (451, 3000, 0.020)])
+    if encoding == "rfc":
+        packet = rtp_csrc(99, 1, 0, repair, [media], rfc_flex_mask(400, [0, 50]))
+    else:
+        packet = rtp(99, 1, 0, repair, draft_flex_mask([(media, 400, [0, 50])]))
+    add_flex(items, t0, port, repair, 0.040, packet)
+    return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, media)
+
+
+def flex_2d_capture():
+    port, media, repair = 5018, 70, 71
+    sdp = flex_sdp(port, ["a=rtpmap:99 flexfec/90000", "a=fmtp:99 repair-window=1000000"], [(media, repair)])
+    t0 = 1001.0
+    items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(sdp)))]
+    add_media(items, t0, port, media, [(40, 0, 0.000), (43, 9000, 0.060), (44, 12000, 0.080)])
+    add_flex(items, t0, port, repair, 0.090, rtp_csrc(99, 1, 0, repair, [media], rfc_flex_ld(41, 2, 1)))
+    add_flex(items, t0, port, repair, 0.120, rtp_csrc(99, 2, 0, repair, [media], rfc_flex_ld(41, 2, 2)))
+    return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, media)
+
+
+def flex_two_hole_capture():
+    port, media, repair = 5020, 90, 91
+    sdp = flex_sdp(port, ["a=rtpmap:99 flexfec/90000", "a=fmtp:99 repair-window=1000000"], [(media, repair)])
+    t0 = 1001.0
+    items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(sdp)))]
+    add_media(items, t0, port, media, [(50, 0, 0.000), (51, 3000, 0.020), (54, 12000, 0.060)])
+    add_flex(items, t0, port, repair, 0.080, rtp_csrc(99, 1, 0, repair, [media], rfc_flex_mask(50, [0, 1, 2, 3])))
+    return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, media)
+
+
+def flex_retx_capture():
+    port, media, repair = 5022, 92, 93
+    sdp = flex_sdp(port, ["a=rtpmap:99 flexfec/90000", "a=fmtp:99 repair-window=1000000"], [(media, repair)])
+    t0 = 1001.0
+    items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(sdp)))]
+    add_media(items, t0, port, media, [(90, 0, 0.000), (91, 3000, 0.020), (93, 9000, 0.060)])
+    add_flex(items, t0, port, repair, 0.080, rtp(99, 1, 0, repair, rfc_flex_retx(92, media)))
+    return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, media)
+
+
+def flex_late_capture():
+    port, media, repair = 5024, 94, 95
+    sdp = flex_sdp(port, ["a=rtpmap:99 flexfec/90000", "a=fmtp:99 repair-window=1000000"], [(media, repair)])
+    t0 = 1001.0
+    items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(sdp)))]
+    add_media(items, t0, port, media, [(10, 0, 0.000), (11, 3000, 0.020), (12, 6000, 0.040), (14, 12000, 0.060)])
+    add_flex(items, t0, port, repair, 0.400, rtp(99, 1, 0, repair, rfc_flex_mask(10, [0, 1, 2, 3, 4])))
+    return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, media)
+
+
+def flex_rows(name, report, expected):
+    got = {item.get("seq"): item for item in report.get("recoveries") or []}
+    if set(got) != set(expected):
+        return fail(name + " recoveries " + json.dumps(report.get("recoveries")))
+    for seq, fields in expected.items():
+        item = got[seq]
+        for key, value in fields.items():
+            if key == "delay_s":
+                if not near(item.get(key), value):
+                    return fail("%s seq %s delay %s want %s" % (name, seq, item.get(key), value))
+            elif item.get(key) != value:
+                return fail("%s seq %s %s=%s want %s" % (name, seq, key, item.get(key), value))
+    return 0
+
+
 def plain_capture():
     ssrc = 0x40
     t0 = 1001.0
@@ -289,9 +533,9 @@ def run_case(processors, name, blob, stream_key, codec, expected, delays=None, f
             if flags and flags.get("opus_inband_fec"):
                 return fail(name + " via " + label + " did not describe the Opus LBRR limit")
         if flags and flags.get("flexfec") and not any("FlexFEC" in note for note in report.get("notes") or []):
-            return fail(name + " via " + label + " did not describe FlexFEC as detected only")
-        if report.get("flexfec_decoded") or report.get("opus_inband_fec_counted"):
-            return fail(name + " via " + label + " counted a detected-only technique")
+            return fail(name + " via " + label + " did not mention FlexFEC")
+        if report.get("opus_inband_fec_counted"):
+            return fail(name + " via " + label + " counted Opus in-band FEC")
         header = (_stream.get("csv") or "").splitlines()[0]
         if "Delay Basis" in header or not header.startswith("No., PCAP No."):
             return fail(name + " via " + label + " changed the per-packet CSV header")
@@ -421,6 +665,228 @@ def main() -> int:
         },
         flags={"ulpfec": True, "flexfec": True, "flexfec_decoded": False, "nack": True, "red": False},
     )
+    if status:
+        return status
+    try:
+        _stream, ulp = report_of(process_native(stream_json, fec_blob, [{"key": fec_key}]), fec_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    ulp_rows = [item for item in ulp.get("recoveries") or [] if not item.get("late")]
+    if len(ulp_rows) != 1 or ulp_rows[0].get("technique") != "fec":
+        return fail("ulpfec technique changed: " + json.dumps(ulp.get("recoveries")))
+
+    single_blob, single_key = flex_single_capture()
+    status = run_case(
+        processors, "flexfec mask", single_blob, single_key, None,
+        {
+            "wire_lost": 1, "recovered_fec": 1, "recovered": 1, "residual_lost": 0,
+            "late_recoveries": 0, "recovered_rtx": 0, "recovered_red": 0, "media_packets": 4,
+            "nack_requests": 1,
+        },
+        flags={"flexfec": True, "flexfec_decoded": True, "ulpfec": False, "nack": True},
+    )
+    if status:
+        return status
+    try:
+        single_stream, single = report_of(process_native(stream_json, single_blob, [{"key": single_key}]), single_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("flexfec mask", single, {13: {"technique": "FlexFEC", "basis": "nack", "late": False, "delay_s": 0.030}})
+    if status:
+        return status
+    if not single.get("gaps") or single["gaps"][0].get("recovered") != 1 or single["gaps"][0].get("residual") != 0:
+        return fail("flexfec gap " + json.dumps(single.get("gaps")))
+    if not any("1000 ms" in note for note in single.get("notes") or []):
+        return fail("repair-window was not read: " + json.dumps(single.get("notes")))
+    if "FlexFEC" not in (single_stream.get("mitigation_csv") or ""):
+        return fail("mitigation_csv missing FlexFEC")
+
+    k_blob, k_key = flex_k_capture()
+    status = run_case(
+        processors, "flexfec k mask", k_blob, k_key, None,
+        {
+            "wire_lost": 1, "recovered_fec": 1, "recovered": 1, "residual_lost": 0,
+            "late_recoveries": 0, "media_packets": 17,
+        },
+        flags={"flexfec": True, "flexfec_decoded": True, "ulpfec": False},
+    )
+    if status:
+        return status
+    try:
+        _stream, k_report = report_of(process_native(stream_json, k_blob, [{"key": k_key}]), k_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("flexfec k mask", k_report, {316: {"technique": "FlexFEC", "basis": "loss", "late": False, "delay_s": 0.020}})
+    if status:
+        return status
+
+    draft_blob, draft_key = flex_draft_k_capture()
+    status = run_case(
+        processors, "flexfec-03 k mask", draft_blob, draft_key, None,
+        {
+            "wire_lost": 1, "recovered_fec": 1, "recovered": 1, "residual_lost": 0,
+            "late_recoveries": 0, "media_packets": 17,
+        },
+        flags={"flexfec": True, "flexfec_decoded": True},
+    )
+    if status:
+        return status
+    try:
+        _stream, draft_report = report_of(process_native(stream_json, draft_blob, [{"key": draft_key}]), draft_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("flexfec-03 k mask", draft_report, {316: {"technique": "FlexFEC", "basis": "loss", "late": False, "delay_s": 0.020}})
+    if status:
+        return status
+
+    row_blob, row_key = flex_draft_row_capture()
+    status = run_case(
+        processors, "flexfec-03 row", row_blob, row_key, None,
+        {
+            "wire_lost": 1, "recovered_fec": 1, "recovered": 1, "residual_lost": 0, "late_recoveries": 0,
+            "media_packets": 4,
+        },
+        flags={"flexfec": True, "flexfec_decoded": True},
+    )
+    if status:
+        return status
+    try:
+        _stream, row_report = report_of(process_native(stream_json, row_blob, [{"key": row_key}]), row_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("flexfec-03 row", row_report, {13: {"technique": "FlexFEC", "basis": "loss", "late": False, "delay_s": 0.020}})
+    if status:
+        return status
+
+    multi_blob, multi_a, multi_b = flex_multi_capture(False)
+    status = run_case(
+        processors, "flexfec multi", multi_blob, multi_a, None,
+        {
+            "wire_lost": 1, "recovered_fec": 1, "recovered": 1, "residual_lost": 0, "late_recoveries": 0,
+        },
+        flags={"flexfec": True, "flexfec_decoded": True},
+    )
+    if status:
+        return status
+    try:
+        # Two video SSRCs on one 4-tuple collapse in the process pass, so read
+        # the second SSRC on its own. Mitigation still sees both SSRCs.
+        _stream, multi_b_report = report_of(process_native(stream_json, multi_blob, [{"key": multi_b}]), multi_b)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = check_counts("flexfec multi other", multi_b_report, {
+        "wire_lost": 0, "recovered_fec": 0, "residual_lost": 0, "media_packets": 3,
+    })
+    if status:
+        return status
+    if not multi_b_report.get("flexfec_decoded"):
+        return fail("second SSRC was not associated with the FlexFEC packet")
+
+    blocked_blob, blocked_a, blocked_b = flex_multi_capture(True)
+    status = run_case(
+        processors, "flexfec multi blocked", blocked_blob, blocked_a, None,
+        {"wire_lost": 1, "recovered_fec": 0, "recovered": 0, "residual_lost": 1, "late_recoveries": 0},
+        flags={"flexfec": True, "flexfec_decoded": True},
+    )
+    if status:
+        return status
+    try:
+        _stream, blocked_b_report = report_of(
+            process_native(stream_json, blocked_blob, [{"key": blocked_b}]), blocked_b,
+        )
+    except RuntimeError as error:
+        return fail(str(error))
+    if blocked_b_report.get("recovered") or blocked_b_report.get("wire_lost") != 1:
+        return fail("blocked second SSRC " + json.dumps(blocked_b_report))
+
+    for label, encoding in (("flexfec 110-bit mask", "rfc"), ("flexfec-03 109-bit mask", "draft")):
+        long_blob, long_key = flex_long_capture(encoding)
+        status = run_case(
+            processors, label, long_blob, long_key, None,
+            {
+                "wire_lost": 50, "recovered_fec": 1, "recovered": 1, "residual_lost": 49,
+                "late_recoveries": 0, "media_packets": 2,
+            },
+            flags={"flexfec": True, "flexfec_decoded": True},
+        )
+        if status:
+            return status
+        try:
+            _stream, long_report = report_of(process_native(stream_json, long_blob, [{"key": long_key}]), long_key)
+        except RuntimeError as error:
+            return fail(str(error))
+        status = flex_rows(label, long_report, {450: {"technique": "FlexFEC", "basis": "loss", "late": False, "delay_s": 0.020}})
+        if status:
+            return status
+
+    grid_blob, grid_key = flex_2d_capture()
+    status = run_case(
+        processors, "flexfec 2d", grid_blob, grid_key, None,
+        {
+            "wire_lost": 2, "recovered_fec": 2, "recovered": 2, "residual_lost": 0,
+            "late_recoveries": 0, "media_packets": 3,
+        },
+        flags={"flexfec": True, "flexfec_decoded": True},
+    )
+    if status:
+        return status
+    try:
+        _stream, grid = report_of(process_native(stream_json, grid_blob, [{"key": grid_key}]), grid_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("flexfec 2d", grid, {
+        41: {"technique": "FlexFEC", "basis": "loss", "late": False, "delay_s": 0.060},
+        42: {"technique": "FlexFEC", "basis": "loss", "late": False, "delay_s": 0.060},
+    })
+    if status:
+        return status
+    if not grid.get("gaps") or grid["gaps"][0].get("lost") != 2 or grid["gaps"][0].get("recovered") != 2:
+        return fail("2d gap " + json.dumps(grid.get("gaps")))
+    if not near(grid["recoveries"][0].get("t"), 0.120) or not near(grid["recoveries"][1].get("t"), 0.120):
+        return fail("2d recovery time " + json.dumps(grid.get("recoveries")))
+
+    hole_blob, hole_key = flex_two_hole_capture()
+    status = run_case(
+        processors, "flexfec two holes", hole_blob, hole_key, None,
+        {
+            "wire_lost": 2, "recovered_fec": 0, "recovered": 0, "residual_lost": 2, "late_recoveries": 0,
+        },
+        flags={"flexfec": True, "flexfec_decoded": True},
+    )
+    if status:
+        return status
+
+    retx_blob, retx_key = flex_retx_capture()
+    status = run_case(
+        processors, "flexfec retransmission", retx_blob, retx_key, None,
+        {"wire_lost": 1, "recovered_fec": 1, "recovered": 1, "residual_lost": 0, "late_recoveries": 0},
+        flags={"flexfec": True, "flexfec_decoded": True},
+    )
+    if status:
+        return status
+    try:
+        _stream, retx = report_of(process_native(stream_json, retx_blob, [{"key": retx_key}]), retx_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("flexfec retransmission", retx, {92: {"technique": "FlexFEC", "basis": "loss", "late": False, "delay_s": 0.020}})
+    if status:
+        return status
+
+    late_blob, late_key = flex_late_capture()
+    status = run_case(
+        processors, "flexfec late", late_blob, late_key, None,
+        {
+            "wire_lost": 1, "recovered_fec": 0, "recovered": 0, "residual_lost": 1, "late_recoveries": 1,
+        },
+        flags={"flexfec": True, "flexfec_decoded": True},
+    )
+    if status:
+        return status
+    try:
+        _stream, late_flex = report_of(process_native(stream_json, late_blob, [{"key": late_key}]), late_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("flexfec late", late_flex, {13: {"technique": "FlexFEC", "basis": "loss", "late": True, "delay_s": 0.340}})
     if status:
         return status
 

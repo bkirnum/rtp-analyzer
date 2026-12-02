@@ -14,10 +14,16 @@
 // when no NACK named it. The window defaults to 200 ms and is an approximation
 // for audio and video, not a measured jitter buffer.
 //
-// FlexFEC (RFC 8627) and Opus in-band FEC are detected only. The Opus LBRR
-// flag is inside the SILK frame, not the TOC byte, so it is not counted.
+// Opus in-band FEC is detected only. The Opus LBRR flag is inside the SILK
+// frame, not the TOC byte, so it is not counted.
 // ULPFEC (RFC 5109) counts a loss when one FEC packet's mask covers it and
-// every other sequence in that mask was received.
+// every other sequence in that mask was received. Several ULPFEC packets
+// are not solved as a group.
+// FlexFEC counts a loss the same way, then tries the masks again so a row
+// and a column (or two overlapping masks) can recover more than one packet.
+// RFC 8627 and flexfec-03 (WebRTC) headers are both read. The per-loss
+// Technique for those recoveries is FlexFEC. They are included in
+// recovered_fec. A mask with two or more holes still recovers nothing.
 
 struct MitigationOptions {
   double playout_window_s = 0.2;

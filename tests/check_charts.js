@@ -109,6 +109,7 @@ test("mitigation chart marks recoveries and splits a loss burst", () => {
       ],
       recoveries: [
         { t: 0.1, seq: 12, technique: "rtx", delay_s: 0.04, basis: "nack", late: false },
+        { t: 0.08, seq: 12, technique: "FlexFEC", delay_s: 0.02, basis: "loss", late: false },
         { t: 0.4, seq: 13, technique: "rtx", delay_s: 0.34, basis: "nack", late: true },
       ],
       rtx_delays_s: [0.04, 0.34],
@@ -129,6 +130,9 @@ test("mitigation chart marks recoveries and splits a loss burst", () => {
   assert.ok(built.summary.indexOf("burst packets recovered 1 of 2") !== -1);
   const loss = built.modes.find((mode) => mode.id === "loss").plots[0];
   assert.strictEqual(loss.series.find((series) => series.name === "RTX").points.length, 1);
+  const fecPoints = loss.series.find((series) => series.name === "FEC").points;
+  assert.strictEqual(fecPoints.length, 1);
+  assert.ok(fecPoints[0].note.indexOf("FlexFEC") !== -1);
   assert.strictEqual(loss.series.find((series) => series.name === "Late").points.length, 1);
   assert.ok(loss.bands.some((band) => band.kind === "loss"));
   const delay = built.modes.find((mode) => mode.id === "rtx-delay").plots[0];

@@ -250,23 +250,42 @@ Wire loss is a media sequence number inside the span of media packets that never
 | Field | Meaning |
 | --- | --- |
 | nack, rtx, red, ulpfec | True when SDP signaled the technique or a matching packet was seen. `nack` is `a=rtcp-fb` with a `nack` token, or a Generic NACK (RTPFB FMT=1) whose media SSRC is this stream. |
-| flexfec | True when SDP names `flexfec` or `flexfec-03`, or a packet uses that payload type. `flexfec_decoded` is false. Masks are not decoded, so FlexFEC is not counted as recovered. |
+| flexfec | True when SDP names `flexfec` or `flexfec-03`, or a packet uses that payload type. `flexfec_decoded` is true when a repair packet for this stream had a mask or row/column header that could be read. Those recoveries are counted. When FlexFEC is only signaled, `flexfec_decoded` stays false and nothing is counted. |
 | opus_inband_fec | True when an Opus fmtp in the same media section has `useinbandfec=1`. `opus_inband_fec_counted` is false. The LBRR flag is inside the SILK frame, not the TOC byte, so those packets are not counted. |
 | media_packets | Primary media packets, including RED packets. RTX and FEC payload types are not in this count. |
 | wire_lost | Media sequence numbers missing on the wire. |
 | nack_packets | RTCP packets that carry a Generic NACK for this SSRC. |
 | nack_requests | Sequence numbers named by those NACKs. The PID counts as one, and each set bit in the BLP counts as one (RFC 4585: the least significant bit is the packet after the PID). Repeats are counted again. |
 | rtx_received | RTX packets for this stream. The original sequence is the first two bytes of the RTX payload. The RTX SSRC comes from `a=ssrc-group:FID` (media SSRC, then RTX SSRC) or, without that group, from the RTX payload type's `apt` on the same 4-tuple. |
-| recovered_rtx, recovered_red, recovered_fec, recovered | Lost sequences recovered in time. RED (RFC 2198) matches a redundant block's timestamp to the missing packet. ULPFEC (RFC 5109) counts a loss when one FEC packet's mask covers it and every other sequence in that mask arrived. Several FEC packets are not solved as a group. |
+| recovered_rtx, recovered_red, recovered_fec, recovered | Lost sequences recovered in time. RED (RFC 2198) matches a redundant block's timestamp to the missing packet. ULPFEC (RFC 5109) counts a loss when one FEC packet's mask covers it and every other sequence in that mask arrived. Several ULPFEC packets are not solved as a group. FlexFEC counts the same way, then tries again after each recovery, and those in-time recoveries are included in `recovered_fec`. The per-loss Technique is `rtx`, `red`, `fec`, or `FlexFEC`. |
 | late_recoveries | Lost sequences whose only recovery arrived after the playout window. |
 | residual_lost | `wire_lost` minus `recovered`. With no mitigation this equals `wire_lost`. |
 | series | Cumulative wire loss and residual loss at each change, in the same capture-time zero as the CSV. |
-| recoveries | One marker per credited recovery: time, sequence, `rtx` / `red` / `fec`, delay, `nack` or `loss`, and `late`. |
+| recoveries | One marker per credited recovery: time, sequence, `rtx` / `red` / `fec` / `FlexFEC`, delay, `nack` or `loss`, and `late`. |
 | rtx_delays_s | Delay of every RTX packet that names a lost sequence, including late ones and ones that were not the credited technique. |
 | gaps | One row per media sequence gap that contains wire loss: `prev_t`, `t` (the packet that revealed the gap), `lost`, `recovered`, `late`, `residual`. The loss-burst list uses `t` to say how much of a burst was recovered. |
 | notes | Limits that apply to this stream, including the playout approximation and any detected-only technique. |
 
 An invented 20 ms stream loses sequences 13 and 14. A Generic NACK names both. RTX for 13 arrives 40 ms after the NACK, and RTX for 14 arrives 300 ms after it. With the default 200 ms window the report is wire loss 2, recovered by RTX 1, late 1, residual 1. Shortening the window with `--playout-ms 10` makes the 40 ms RTX late as well, so residual loss is 2.
+
+### FlexFEC
+
+FlexFEC repair packets are a separate SSRC. They do not fill a media sequence hole by themselves. A repair packet is tied to the media SSRC by `a=ssrc-group:FEC-FR` (media SSRC, then repair SSRC) on the same m-line, and by the flexfec payload type. `a=fmtp` `repair-window` is read in microseconds. The note quotes it when a decoded packet carried it. Lateness still uses the playout window, not the repair window.
+
+`a=rtpmap` `flexfec-03` is the WebRTC header (draft-ietf-payload-flexible-fec-scheme-03). `flexfec` and any other `flexfec-*` name use RFC 8627. The two headers differ:
+
+| | RFC 8627 | flexfec-03 (WebRTC) |
+| --- | --- | --- |
+| Protected SSRCs | RTP CSRC list, one SN base and mask per CSRC. An empty CSRC list is used only when FEC-FR names exactly one media SSRC for that repair stream. | `SSRCCount`, then each SSRC, SN base, and mask in the payload. |
+| R and F | R=0 F=0 is the flexible mask. R=0 F=1 is fixed columns L and rows D. R=1 F=0 retransmits one packet and is counted. R=1 F=1 is ignored. | Same R=0 modes. R=1 is ignored, which is what WebRTC does. |
+| K bit | K=1 means another mask block follows. Lengths are 15, 46, and 110 bits. The third block has no K bit. | K=1 means this block is the last. Lengths are 15, 46, and 109 bits. |
+| Mask bit 0 | Protects SN base. | Protects SN base. The draft text says SN base + 1; WebRTC protects SN base, and that is what is counted. |
+
+F=1 with D=0 or D=1 is a row of L packets, SN base through SN base + L − 1. F=1 with D>1 is a column of D packets stepped by L. L=0 is ignored. Draft-03's prose includes one extra packet on a row; that extra packet is not counted, and WebRTC does not send F=1.
+
+A repair packet recovers one lost media packet when exactly one protected packet, across every SSRC in that packet, is still missing and every other protected packet has arrived or already been recovered. The masks are tried again after each recovery, so a row and a column can fill two losses. The recovery time is the later of the repair packet and the packets it depends on. Delay is from the NACK that named the sequence, or from the media packet that revealed the loss. A mask that still has two or more holes recovers none of them.
+
+What is still not counted: Opus in-band FEC; the payload bytes of a recovered packet (only the sequence is counted); a flexfec-03 retransmission; an RFC packet with R=1 and F=1; a protected SSRC that is not in the capture (that mask is left unused); several ULPFEC packets solved together.
 
 ## Charts
 
@@ -393,11 +412,11 @@ Tab **Mitigation**. Audio and video.
 
 This tab reads the [loss-mitigation report](#loss-mitigation), not a column of the per-packet CSV. The summary repeats wire loss, residual loss, recoveries by RTX, RED, and FEC, late recoveries, NACK requests, and, when a listed loss burst overlaps the report, how much of that burst was recovered.
 
-**Loss.** The red line is cumulative packets lost on the wire. The green line is cumulative residual loss after recoveries that arrived inside the playout window. A marker sits on the red line at the capture time of a recovery. Blue is RTX, purple is RED, teal is FEC, and grey is a recovery that arrived too late to be counted. Amber and red bands are the same congestion events and loss bursts as the other charts. Hover a marker for the sequence, the delay, and whether the delay was measured from a NACK or from the packet that revealed the loss.
+**Loss.** The red line is cumulative packets lost on the wire. The green line is cumulative residual loss after recoveries that arrived inside the playout window. A marker sits on the red line at the capture time of a recovery. Blue is RTX, purple is RED, teal is ULPFEC or FlexFEC, and grey is a recovery that arrived too late to be counted. Amber and red bands are the same congestion events and loss bursts as the other charts. Hover a marker for the sequence, the technique, the delay, and whether the delay was measured from a NACK or from the packet that revealed the loss.
 
 **RTX delay.** Stems are a 20 ms histogram of `rtx_delays_s`. The dashed vertical line is the playout window, 200 ms unless `rtp_process --playout-ms` changed it. Stems to the left of the line arrived in time. Stems on or to the right of it are late. A stream with no RTX for a lost sequence is an empty histogram with the window still drawn.
 
-FlexFEC and Opus in-band FEC do not add markers. The caption repeats the report notes that say why.
+Opus in-band FEC does not add markers. FlexFEC uses the same teal markers as ULPFEC, and the hover names `FlexFEC`. The caption repeats the report notes, including any FlexFEC limit that still applies.
 
 ## Adding a chart
 
