@@ -577,6 +577,183 @@ test("a clean video frame comb is not congestion, and one late frame is", () => 
   assert.strictEqual(frames.plots[0].bands[0].x0, late[23].captureS);
 });
 
+test("wheel zoom follows the delta and stays within 10 percent", () => {
+  assert.strictEqual(chart.normalizeWheelDelta(2, 0), 2);
+  assert.strictEqual(chart.normalizeWheelDelta(1, 1), chart.WHEEL_LINE_PX);
+  assert.strictEqual(chart.normalizeWheelDelta(-1, 2), -chart.WHEEL_PAGE_PX);
+  const small = chart.wheelSpanFactor(4, 0);
+  assert.ok(Math.abs(small - Math.exp(4 * chart.WHEEL_ZOOM_K)) < 1e-12);
+  assert.ok(small > 1 && small < 1.02);
+  const mag = chart.wheelZoomMagnification(4, 0);
+  assert.ok(Math.abs(mag - Math.exp(-4 * chart.WHEEL_ZOOM_K)) < 1e-12);
+  assert.ok(Math.abs(mag * small - 1) < 1e-12);
+  assert.ok(chart.wheelSpanFactor(-20, 0) < 1);
+  assert.ok(chart.wheelSpanFactor(20, 0) > 1);
+  assert.strictEqual(chart.wheelSpanFactor(500, 0), 1.1);
+  assert.strictEqual(chart.wheelSpanFactor(-500, 0), 0.9);
+  assert.strictEqual(chart.wheelSpanFactor(1, 2), 1.1);
+  assert.ok(Math.abs(chart.wheelSpanFactor(1, 1) - chart.wheelSpanFactor(chart.WHEEL_LINE_PX, 0)) < 1e-12);
+  const factor = chart.wheelSpanFactor(-10, 0);
+  const next = chart.zoomRange(0, 100, 25, factor);
+  assert.ok(Math.abs((next[1] - next[0]) - 100 * factor) < 1e-9);
+  assert.ok(Math.abs((25 - next[0]) / (next[1] - next[0]) - 0.25) < 1e-9);
+  assert.deepStrictEqual(chart.panRange(0, 10, 0.1), [1, 11]);
+  assert.strictEqual(chart.panFraction(10, 0, 200), 0.05);
+  assert.strictEqual(chart.panFraction(1000, 0, 100), 0.1);
+  assert.strictEqual(chart.touchPinchFactor(100, 200), 0.9);
+  assert.ok(Math.abs(chart.touchPinchFactor(100, 104) - 100 / 104) < 1e-12);
+  assert.strictEqual(chart.gestureSpanFactor(1, 2), 0.9);
+  assert.ok(Math.abs(chart.gestureSpanFactor(1, 1.05) - 1 / 1.05) < 1e-12);
+});
+
+test("plain wheel scrolls until the chart is active, including after a pause", () => {
+  let state = chart.createGestureState();
+  state = chart.reduceGesture(state, { kind: "wheel", deltaY: 12, deltaMode: 0 }).state;
+  state = chart.reduceGesture(state, { kind: "wheel", deltaY: 8, deltaMode: 0 }).state;
+  const paused = chart.reduceGesture(state, { kind: "wheel", deltaY: 4, deltaMode: 0 });
+  assert.strictEqual(paused.effect.action, "scroll");
+  assert.strictEqual(paused.effect.preventDefault, false);
+  assert.strictEqual(paused.effect.zoom, false);
+  assert.strictEqual(paused.state.active, false);
+
+  const pinch = chart.reduceGesture(state, { kind: "wheel", deltaY: -40, deltaMode: 0, ctrlKey: true });
+  assert.strictEqual(pinch.effect.action, "ignore");
+  assert.strictEqual(pinch.effect.zoom, false);
+  assert.strictEqual(pinch.effect.preventDefault, true);
+  assert.strictEqual(pinch.state.active, false);
+
+  const safari = chart.reduceGesture(state, { kind: "safari-gesture", type: "gesturechange", scale: 1.4 });
+  assert.strictEqual(safari.effect.zoom, false);
+  assert.strictEqual(safari.effect.preventDefault, true);
+  assert.strictEqual(safari.state.active, false);
+
+  const fingers = chart.reduceGesture(state, { kind: "touch", phase: "move", touchCount: 2 });
+  assert.strictEqual(fingers.effect.action, "scroll");
+  assert.strictEqual(fingers.effect.preventDefault, false);
+
+  const sideways = chart.reduceGesture(state, { kind: "wheel", deltaX: 30, deltaY: 2, deltaMode: 0 });
+  assert.strictEqual(sideways.effect.action, "scroll");
+  assert.strictEqual(sideways.effect.preventDefault, false);
+  assert.strictEqual(sideways.effect.pan, false);
+});
+
+test("active chart routes wheel, pinch, and pan, and Esc releases it", () => {
+  let state = chart.reduceGesture(chart.createGestureState(), { kind: "activate" }).state;
+  assert.strictEqual(state.active, true);
+
+  const zoom = chart.reduceGesture(state, { kind: "wheel", deltaY: -25, deltaMode: 0 });
+  assert.strictEqual(zoom.effect.action, "zoom");
+  assert.strictEqual(zoom.effect.preventDefault, true);
+  assert.strictEqual(zoom.effect.factor, chart.wheelSpanFactor(-25, 0));
+  assert.ok(zoom.effect.factor < 1);
+  assert.strictEqual(zoom.state.active, true);
+
+  const pinch = chart.reduceGesture(state, { kind: "wheel", deltaY: 80, deltaMode: 0, ctrlKey: true });
+  assert.strictEqual(pinch.effect.action, "zoom");
+  assert.strictEqual(pinch.effect.factor, chart.wheelSpanFactor(80, 0));
+  assert.ok(pinch.effect.factor > 1);
+  const pinchSideways = chart.reduceGesture(state, { kind: "wheel", deltaX: 40, deltaY: -10, deltaMode: 0, ctrlKey: true });
+  assert.strictEqual(pinchSideways.effect.action, "zoom");
+  assert.strictEqual(pinchSideways.effect.pan, false);
+
+  const sideways = chart.reduceGesture(state, { kind: "wheel", deltaX: 40, deltaY: 4, deltaMode: 0 });
+  assert.strictEqual(sideways.effect.action, "pan");
+  assert.strictEqual(sideways.effect.zoom, false);
+  assert.strictEqual(sideways.effect.panPixelsX, 40);
+  assert.strictEqual(sideways.effect.panPixelsY, 0);
+
+  const shifted = chart.reduceGesture(state, { kind: "wheel", deltaX: 0, deltaY: 1, deltaMode: 1, shiftKey: true });
+  assert.strictEqual(shifted.effect.action, "pan");
+  assert.strictEqual(shifted.effect.panPixelsY, chart.WHEEL_LINE_PX);
+
+  let gesture = chart.reduceGesture(state, { kind: "safari-gesture", type: "gesturestart", scale: 1 });
+  assert.strictEqual(gesture.effect.zoom, false);
+  assert.strictEqual(gesture.state.safariGesture, true);
+  const duplicate = chart.reduceGesture(gesture.state, { kind: "wheel", deltaY: -50, deltaMode: 0, ctrlKey: true });
+  assert.strictEqual(duplicate.effect.zoom, false);
+  assert.strictEqual(duplicate.effect.preventDefault, true);
+  const changed = chart.reduceGesture(gesture.state, { kind: "safari-gesture", type: "gesturechange", scale: 1.05 });
+  assert.strictEqual(changed.effect.action, "zoom");
+  assert.ok(Math.abs(changed.effect.factor - (1 / 1.05)) < 1e-12);
+  const jumped = chart.reduceGesture(gesture.state, { kind: "safari-gesture", type: "gesturechange", scale: 2 });
+  assert.strictEqual(jumped.effect.factor, 0.9);
+  const ended = chart.reduceGesture(changed.state, { kind: "safari-gesture", type: "gestureend", scale: 1.05 });
+  assert.strictEqual(ended.state.safariGesture, false);
+  assert.strictEqual(ended.effect.zoom, false);
+
+  const touch = chart.reduceGesture(state, { kind: "touch", phase: "move", touchCount: 2 });
+  assert.strictEqual(touch.effect.action, "pinch");
+  assert.strictEqual(touch.effect.preventDefault, true);
+  const oneFinger = chart.reduceGesture(state, { kind: "touch", phase: "move", touchCount: 1 });
+  assert.strictEqual(oneFinger.effect.preventDefault, false);
+  assert.strictEqual(oneFinger.effect.zoom, false);
+
+  ["escape", "outside", "obscured"].forEach((kind) => {
+    const released = chart.reduceGesture(state, { kind: kind });
+    assert.strictEqual(released.state.active, false);
+    assert.strictEqual(released.effect.action, "release");
+    assert.strictEqual(released.effect.reason, kind);
+    const after = chart.reduceGesture(released.state, { kind: "wheel", deltaY: -30, deltaMode: 0 });
+    assert.strictEqual(after.effect.action, "scroll");
+    assert.strictEqual(after.effect.preventDefault, false);
+  });
+});
+
+test("drag-select zooms to the time range and a plain click does not", () => {
+  assert.deepStrictEqual(chart.selectionRange(0, 250, 0, 10, 0, 500), { x0: 0, x1: 5 });
+  assert.deepStrictEqual(chart.selectionRange(250, 0, 0, 10, 0, 500), { x0: 0, x1: 5 });
+  assert.strictEqual(chart.selectionRange(10, 12, 0, 10, 0, 500), null);
+
+  let state = chart.createGestureState();
+  state = chart.reduceGesture(state, { kind: "pointerdown", x: 20, y: 20, button: 0, pointerType: "mouse" }).state;
+  state = chart.reduceGesture(state, { kind: "pointermove", x: 22, y: 21 }).state;
+  const click = chart.reduceGesture(state, { kind: "pointerup", x: 22, y: 21 });
+  assert.strictEqual(click.effect.action, "activate");
+  assert.strictEqual(click.effect.zoom, false);
+  assert.strictEqual(click.state.active, true);
+
+  state = chart.createGestureState();
+  state = chart.reduceGesture(state, { kind: "pointerdown", x: 30, y: 30, button: 0, pointerType: "mouse" }).state;
+  const vertical = chart.reduceGesture(state, { kind: "pointermove", x: 31, y: 30 + chart.DRAG_SELECT_MIN_PX + 8 });
+  assert.notStrictEqual(vertical.effect.action, "select-move");
+  const verticalUp = chart.reduceGesture(vertical.state, { kind: "pointerup", x: 31, y: 30 + chart.DRAG_SELECT_MIN_PX + 8 });
+  assert.strictEqual(verticalUp.effect.action, "none");
+  assert.strictEqual(verticalUp.state.active, false);
+
+  state = chart.createGestureState();
+  state = chart.reduceGesture(state, { kind: "pointerdown", x: 100, y: 40, button: 0, pointerType: "mouse" }).state;
+  const early = chart.reduceGesture(state, { kind: "pointermove", x: 100 + chart.DRAG_SELECT_MIN_PX - 0.5, y: 41 });
+  assert.notStrictEqual(early.effect.action, "select-move");
+  assert.strictEqual(early.state.active, false);
+  const drag = chart.reduceGesture(state, { kind: "pointermove", x: 100 + chart.DRAG_SELECT_MIN_PX, y: 42 });
+  assert.strictEqual(drag.effect.action, "select-move");
+  assert.strictEqual(drag.effect.x0, 100);
+  assert.strictEqual(drag.effect.x1, 100 + chart.DRAG_SELECT_MIN_PX);
+  assert.strictEqual(drag.state.active, true);
+  const commit = chart.reduceGesture(drag.state, { kind: "pointerup", x: 180, y: 44 });
+  assert.strictEqual(commit.effect.action, "select-commit");
+  assert.strictEqual(commit.effect.zoom, true);
+  assert.strictEqual(commit.effect.x0px, 100);
+  assert.strictEqual(commit.effect.x1px, 180);
+  assert.strictEqual(commit.state.active, true);
+  assert.deepStrictEqual(
+    chart.selectionRange(commit.effect.x0px, commit.effect.x1px, 0, 8, 0, 400),
+    { x0: 2, x1: 3.6 },
+  );
+
+  const right = chart.reduceGesture(chart.createGestureState(), { kind: "pointerdown", x: 5, y: 5, button: 2, pointerType: "mouse" });
+  assert.strictEqual(right.state.pointer, null);
+
+  state = chart.createGestureState();
+  state = chart.reduceGesture(state, { kind: "pointerdown", x: 10, y: 10, button: 0, pointerType: "touch" }).state;
+  const scroll = chart.reduceGesture(state, { kind: "pointermove", x: 12, y: 10 + chart.DRAG_SELECT_MIN_PX + 6 });
+  assert.strictEqual(scroll.effect.action, "none");
+  assert.strictEqual(scroll.state.pointer.cancelled, true);
+  const scrollUp = chart.reduceGesture(scroll.state, { kind: "pointerup", x: 12, y: 40 });
+  assert.strictEqual(scrollUp.state.active, false);
+  assert.strictEqual(scrollUp.effect.action, "none");
+});
+
 if (failed) {
   console.error(failed + " chart test(s) failed");
   process.exit(1);

@@ -705,7 +705,7 @@
     if (detected.events.length) {
       const hint = document.createElement("p");
       hint.className = "chart-event-hint";
-      hint.textContent = "Click an event to zoom the charts to it. Reset view, the wheel, or a drag clears that zoom.";
+      hint.textContent = "Click an event to zoom the charts to it. Reset view, double-click, a drag across the plot, or zooming while the chart is active clears that zoom.";
       const list = document.createElement("ul");
       detected.events.forEach((event, index) => {
         const item = document.createElement("li");

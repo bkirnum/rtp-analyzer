@@ -191,6 +191,28 @@ footer a {
   border-radius: 8px;
   padding: 10px 12px 12px;
   background: #fff;
+  touch-action: pan-y;
+}
+
+.chart-card.is-active {
+  border-color: #1f4b99;
+  outline: 2px solid #1f4b99;
+  outline-offset: 2px;
+}
+
+.chart-card.is-selecting {
+  user-select: none;
+}
+
+.chart-gesture-hint {
+  margin: 4px 0 0;
+  color: #1f4b99;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.chart-gesture-hint[hidden] {
+  display: none;
 }
 
 .chart-toolbar {
@@ -208,7 +230,7 @@ footer a {
 .chart-stage {
   position: relative;
   margin-top: 4px;
-  touch-action: none;
+  touch-action: pan-y;
 }
 
 .chart-hover {
