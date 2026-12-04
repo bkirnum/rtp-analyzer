@@ -332,7 +332,7 @@ Read Frames for the picture rate. A solid line that sits on the dashed line is f
 
 Amber bands are congestion and red bands are loss bursts. On video the congestion test uses the frame intervals, so the packet comb is not shaded just because packets inside one frame arrive together.
 
-Switching between Packets and Frames resets a zoom you made with the wheel or by dragging. A zoom opened from the event list is kept.
+Switching between Packets and Frames resets a zoom you made by hand. A zoom opened from the event list is kept. See [Navigating charts](#navigating-charts).
 
 ### Congestion and loss highlights
 
@@ -396,13 +396,29 @@ When something is listed the line has:
 | Loss bursts | How many bursts. |
 | Loss % | Packets lost inside any listed event, divided by received packets plus those lost packets. An isolated lost packet that was not listed is left out of both the numerator and the denominator. A packet that sits in both a congestion window and a burst is counted once. |
 
-Click a row to zoom every chart to that window, with context on either side: the padding is 60% of the window, and at least 40 ms. Switching tabs keeps the zoom. **Reset view**, the wheel, or a drag clears the selection and the remembered zoom. Switching Packets and Frames keeps an event zoom and clears a zoom you made by hand.
+Click a row to zoom every chart to that window, with context on either side: the padding is 60% of the window, and at least 40 ms. Switching tabs keeps the zoom. **Reset view**, double-click, a drag across the plot, or a zoom or pan while the chart is active clears the selection and the remembered zoom. Switching Packets and Frames keeps an event zoom and clears a zoom you made by hand. Scrolling the page does not.
 
 Invented 20 ms PCMU, 60 received packets. The packet at index 20 arrives 140 ms after the previous packet, and the timestamp only steps 20 ms. That is one congestion event, 140 ms long, peak RFC jitter 7.5 ms, inter-arrival 140 ms, no packets lost in the window. The packet at index 40 is a clean gap of 5: the capture gap and the timestamp gap are both 100 ms, so it is not congestion. The burst length is 4 packets and the count is 1 gap. Loss % is `4 / (60 + 4) = 6.25%`, shown as 6.3%. The summary reads: `1 congestion event · 140 ms total · worst peak 7.5 ms · worst inter-arrival 140.0 ms · 1 loss burst · loss 6.3%`.
 
-### Zoom, pan, and hover
+### Navigating charts
 
-The wheel zooms both axes around the cursor. Wheel up narrows the range. Wheel down widens it, by a factor of 1.15 each step. Drag pans. Double-click the plot, or press **Reset view**, to fit all of the data again. Clicking an event in the list zooms to that window; the details are in the highlights section above.
+Two-finger scrolling on a trackpad, and an ordinary mouse wheel, scroll the page even when the pointer rests on a chart. Pausing over the chart does not change that. The chart does not zoom from that gesture, and the page is not asked to ignore it.
+
+Zoom happens on a deliberate action.
+
+Drag across the plot to zoom to that time range. A rectangle follows the pointer across every panel. The drag has to move at least a few pixels in time. A click without that drag does not change the range. Double-click the plot, or press **Reset view**, to fit all of the data again.
+
+Click the chart to make it active. A blue outline appears, with the hint "Pinch/scroll to zoom · Esc to release". Only then do these gestures change the chart:
+
+- A trackpad scroll or mouse wheel zooms both axes around the pointer. Wheel up narrows the range. Wheel down widens it. The step follows the wheel distance, so a small trackpad move is a small zoom. One event changes the visible range by at most 10%.
+- A sideways scroll pans in time. Hold Shift and scroll to pan both axes.
+- A pinch zooms. A trackpad pinch arrives as a wheel event with Ctrl set, and Safari also sends gesture events. A two-finger pinch on a touchscreen does the same while the chart is active.
+
+Press Esc, click outside the chart, or scroll the chart fully off screen to leave the active state. Plain scrolling then moves the page again.
+
+A pinch over a chart that is not active does not zoom the chart. That gesture is cancelled so the browser does not zoom the whole page either. One-finger touch scrolling still moves the page: the chart uses `touch-action: pan-y`, including while it is active, and a two-finger pinch is the touch zoom.
+
+Clicking an event in the list still zooms every chart to that window. The details are in the highlights section above. That shared zoom stays when you switch tabs. It clears when you reset, double-click, drag a new range, or zoom or pan while the chart is active.
 
 Hover snaps to the nearest point. The tip shows the capture time, each series at that time, and a note when the point has one: lost count, duplicate sequence, out-of-order sequence, or the number of packets in a video frame. On a line, the hit area is wide in time and the tip includes every series that has a point at that x. On stems and markers, the pointer has to be near the point.
 
@@ -454,6 +470,6 @@ RtpCharts.registerChart({
 
 A plot series `kind` is `"line"` (the default), `"markers"`, or `"stems"`. Set `dash` to a pattern such as `[5, 4]` for a dashed line. A point is `{x, y, note}`. Guides are `{type: "identity"}` for the y = x line, `{type: "horizontal", y, label}` for a horizontal line, and `{type: "vertical", x, label}` for a vertical line. Bands are `{x0, x1, color, swatch, label, kind}` and shade that capture-time span on the plot. `color` is the translucent fill. `swatch` is the solid color used in the legend. The built-in charts set bands from `detectEvents`.
 
-Set `modes` to `[{id, label, plots}]` when one chart has more than one view. The jitter chart does this for video frames. The mode buttons show when there are two or more modes. Set `focus` to `{x0, x1}` to open the chart zoomed to that span. The event list does this when a row is clicked.
+Set `modes` to `[{id, label, plots}]` when one chart has more than one view. The jitter chart does this for video frames. The mode buttons show when there are two or more modes. Set `focus` to `{x0, x1}` to open the chart zoomed to that span. The event list does this when a row is clicked. Drag-select, pinch, and the wheel live in the canvas. The wheel and a pinch zoom only while that chart is active, so a plain scroll still moves the page.
 
 To chart a CSV column that is not in the list above, add the header text to `COLUMN_FIELDS` in `web/charts.js`. The header has to match the engine, including the two spaces before `Network Time Delta Normalized Sum (s)`. A column that is not listed is ignored. The video-only columns are in that category today.
