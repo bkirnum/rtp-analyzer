@@ -114,6 +114,10 @@ target_link_libraries(stream_json PRIVATE
 
 enable_testing()
 add_test(
+  NAME static_payload_table
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_static_payload_table.py"
+)
+add_test(
   NAME linphone_small
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_linphone_small.py"
           "$<TARGET_FILE:rtp_detect>"
