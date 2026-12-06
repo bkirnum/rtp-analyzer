@@ -3,8 +3,9 @@
 #include <map>
 #include <string>
 
-// Payload types with a fixed encoding in RFC 3551. detect and process share
-// this table so a capture without SDP still names PCMU, CN, H.263, and the rest.
+// Payload types with a fixed encoding in RFC 3551. detect, process, and the
+// macOS pcap parser share this table. A second copy is how a CN packet beside
+// PCMU used to abort the job (PR #10).
 inline const std::map<std::string, std::string>& static_payload_codecs() {
   static const std::map<std::string, std::string> codecs = {
       {"0", "PCMU/8000"},

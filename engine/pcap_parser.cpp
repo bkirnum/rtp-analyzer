@@ -14,6 +14,7 @@ extern "C" {
 #endif
 
 #include "pcap_parser.hpp"
+#include "static_payload.hpp"
 
 bool ignore_packet(std::shared_ptr<packet> packet) {
    if ((global_map_ip_address_filter_src_.count(packet->internet_protocol()->ip_address_src())) && (global_map_ip_address_filter_src_[packet->internet_protocol()->ip_address_src()] == "ignore")) return true;
@@ -44,8 +45,9 @@ void pcap_parser::parse(const std::string& filename) {
   std::filesystem::create_directory(output_path);
   std::filesystem::path path(output_path.string() + "/");
   session_manager_.set_path(path);
-  global_map_payload_type_codec_.insert(global_map_media_type_payload_type_codec_base_.at("audio").begin(), global_map_media_type_payload_type_codec_base_.at("audio").end());
-  global_map_payload_type_codec_.insert(global_map_media_type_payload_type_codec_base_.at("video").begin(), global_map_media_type_payload_type_codec_base_.at("video").end());
+  for (const auto& item : static_payload_codecs()) {
+    global_map_payload_type_codec::insert(item);
+  }
 
   int link_layer_type = pcap_datalink(pcap);
   switch (link_layer_type) {

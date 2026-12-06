@@ -126,5 +126,4 @@ public:
   void disable_packet_arrays() {global_options_.enable_packet_arrays = false;};
   
   global_map_payload_type_codec global_map_payload_type_codec_;
-  global_map_media_type_payload_type_codec_base global_map_media_type_payload_type_codec_base_;
 };

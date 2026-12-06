@@ -68,22 +68,6 @@ extern std::map<std::string, std::string> global_map_udp_port_filter_src_;
 extern std::map<std::string, std::string> global_map_udp_port_filter_dst_;
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
-struct global_map_media_type_payload_type_codec_base {
-public:
-  static const std::string& at(const std::string& media_type, const std::string& payload_type) { return map_.at(media_type).at(payload_type); };
-  static const std::map<std::string, std::string>& at(const std::string& media_type) {
-    return map_.at(media_type);
-  };
-  static const std::map<std::string, std::map<std::string, std::string>>::const_iterator begin() {
-    return map_.begin();
-  };
-  static const std::map<std::string, std::map<std::string, std::string>>::const_iterator end() {
-    return map_.end();
-  };
-private:
-  static const std::map<std::string, std::map<std::string, std::string>> map_;
-};
-
 struct global_map_codec_media_type {
 public:
   static const std::string& at(const std::string& codec) {

@@ -77,26 +77,6 @@ const std::map<std::string, std::string> global_map_codec_media_type::map_ = {
 
 //const char* const global_map_codec_media_type::codecs_[] = generate([](auto&&){ return new ; }, global_map_codec_media_type::map_.size()).make_container();
 
-const std::map<std::string, std::map<std::string, std::string>> global_map_media_type_payload_type_codec_base::map_ = {
-   {
-      "audio", {
-           { "8", "PCMA/8000" }
-         , { "0", "PCMU/8000" }
-         , { "2", "G721/8000" }
-         , { "4", "G723/8000" }
-         , { "13", "CN/8000" }
-         , { "18", "G729/8000" }
-         , { "9", "G722/8000" }
-         , { "3", "GSM/8000" }
-      }
-   },
-   {
-      "video", {
-           { "34", "H263/90000" }
-      }
-   }
-};
-
 // Built from SDP or manual codec selection.
 std::map<std::string, std::map<std::string, std::string>> global_map_port_payload_type_codec_; // ["port"]["payload type"] = "codec"
 
@@ -1799,7 +1779,6 @@ void session_manager::reset()
       audio_compositor_ = NULL;
    }
    global_map_port_payload_type_codec_.clear();
-   //global_map_port_payload_type_codec_ = global_map_media_type_payload_type_codec_base_;
 
    global_map_ip_address_filter_src_.clear();
    global_map_ip_address_filter_dst_.clear();

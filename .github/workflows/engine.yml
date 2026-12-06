@@ -27,6 +27,7 @@ jobs:
           fi
       - name: Run detection tests
         run: |
+          python3 tests/check_static_payload_table.py
           python3 tests/check_linphone_small.py build/rtp_detect tests/data/linphone_small.pcap
           python3 tests/check_synthetic_rtp.py build/rtp_detect
           python3 tests/check_sdp_parse.py build/rtp_detect
