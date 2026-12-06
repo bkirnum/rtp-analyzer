@@ -32,7 +32,7 @@ jobs:
           python3 tests/check_sdp_parse.py build/rtp_detect
           python3 tests/check_process.py build/rtp_process tests/data/linphone_small.pcap
           python3 tests/check_process_robust.py build/rtp_process
-          python3 tests/check_opus_stereo.py build/rtp_process
+          python3 tests/check_opus_stereo.py build/rtp_process build/stream_json
           python3 tests/check_opus_csv.py build/rtp_process
           python3 tests/check_chart_csv.py build/rtp_process
           python3 tests/check_clock_rate.py build/rtp_detect build/stream_json

@@ -34,3 +34,11 @@ inline bool is_sidecar_codec(const std::string& codec) {
 inline bool is_undecoded_audio_codec(const std::string& codec) {
   return codec.rfind("EVS", 0) == 0 || codec.rfind("EVRC", 0) == 0;
 }
+
+// PCM and WAV written for Opus are one channel. opus/48000/2 is the usual
+// rtpmap, and using that 2 as the file's channel count plays the mono samples
+// at twice their real duration.
+inline int decoded_pcm_channels(const std::string& codec, int negotiated) {
+  if (codec.find("opus") != std::string::npos) return 1;
+  return negotiated > 0 ? negotiated : 1;
+}

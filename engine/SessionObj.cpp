@@ -14,6 +14,7 @@
 #include "SessionObj.h"
 #include "opus_toc.hpp"
 #include "rtpmap.hpp"
+#include "static_payload.hpp"
 
 std::map<std::string, std::string> global_map_payload_type_codec::map_;
 
@@ -341,8 +342,6 @@ media_stream::media_stream(std::shared_ptr<packet> packet, std::map<std::string,
     if (std::string::npos != codec.find("opus")) {
        sample_rate_ = 48000;
        if (map_media_type_payload_type_options_[media_type_][payload_type_].count("maxplaybackrate")) sample_rate_ = stoi(map_media_type_payload_type_options_[media_type_][payload_type_]["maxplaybackrate"]);
-       // Decoded PCM is downmixed to mono, including opus/48000/2.
-       channels_ = 1;
     } else {
        if (map_media_type_payload_type_options_[media_type_][payload_type_].count("sample_rate")) sample_rate_ = stoi(map_media_type_payload_type_options_[media_type_][payload_type_]["sample_rate"]);
        else {
@@ -351,6 +350,7 @@ media_stream::media_stream(std::shared_ptr<packet> packet, std::map<std::string,
        }
        if (map_media_type_payload_type_options_[media_type_][payload_type_].count("channels")) channels_ = stoi(map_media_type_payload_type_options_[media_type_][payload_type_]["channels"]);
     }
+    channels_ = decoded_pcm_channels(codec, channels_);
   }
 }
 

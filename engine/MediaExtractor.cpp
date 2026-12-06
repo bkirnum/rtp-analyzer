@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "MediaExtractor.h"
+#include "static_payload.hpp"
 
 #if LIBAVCODEC_VERSION_MAJOR < 59 // FFMPEG < 5.0
 #define FFMPEG_4
@@ -75,13 +76,12 @@ media_extractor::media_extractor(std::shared_ptr<packet> packet, std::string& co
     fprintf(stderr, "nullptr == avcodec_alloc_context3(%p) %s\n", av_codec_, av_codec_name.c_str());
     return;
   }
-  // Opus RTP is negotiated as opus/48000/2, and this decoder otherwise emits
-  // stereo. .i16lin.pcm is one mono channel, same as the other codecs.
   if (codec_.find("opus") != std::string::npos) {
+    const int pcm_channels = decoded_pcm_channels(codec_, 2);
 #if defined(FFMPEG_5)
-    av_channel_layout_default(&av_codec_context_->ch_layout, 1);
+    av_channel_layout_default(&av_codec_context_->ch_layout, pcm_channels);
 #else
-    av_codec_context_->channels = 1;
+    av_codec_context_->channels = pcm_channels;
     av_codec_context_->channel_layout = AV_CH_LAYOUT_MONO;
 #endif
   }
@@ -254,12 +254,10 @@ media_extractor_audio::media_extractor_audio(std::shared_ptr<packet> packet , st
   } else if (std::string::npos != codec.find("opus")) {
     int rtp_clock_rate = 48000;
     int sample_rate = rtp_clock_rate;
-    int channels = 2;
+    int channels = decoded_pcm_channels(codec, 2);
 
     if (options_.count("maxplaybackrate")) sample_rate = stoi(options_["maxplaybackrate"]);
     if (options_.count("sprop-maxcapturerate")) sample_rate = stoi(options_["sprop-maxcapturerate"]);
-    if (options_.count("stereo")) channels = 1 + stoi(options_["stereo"]);
-    if (options_.count("sprop-stereo")) channels = 1 + stoi(options_["sprop-stereo"]);
 
 //      if (sample_rate.empty()) sample_rate = "16000";
 //      coder_label_ += "-" + sample_rate + "-" + to_string(channels);

@@ -12,7 +12,7 @@ A stream is one direction: source IP, source port, destination IP, destination p
 0000_s_10.1.0.1_40000_d_10.1.0.2_40002_pt111.opus-48000-1.csv
 ```
 
-`rtp_process` and the macOS app name an audio file `.{codec}-{playback rate}-{channels}.csv`. The codec text is the part before the first slash. An Opus file from `rtp_process` always uses channel count 1, because the decoded PCM is downmixed to mono. The browser uses the same pattern for audio and video. A codec override of `opus/48000/2` makes the browser file `opus-48000-2`. With no override the browser channel count stays 1. Those filename numbers are the playback rate and the channel count used for the WAV. They are separate from the per-packet **Opus Channels** column, and separate from the RTP timestamp clock.
+`rtp_process` and the macOS app name an audio file `.{codec}-{playback rate}-{channels}.csv`. The codec text is the part before the first slash. An Opus file from `rtp_process` and from the browser always uses channel count 1, because the decoded PCM is one channel even when the rtpmap is `opus/48000/2`. The browser uses the same pattern for other audio and for video. Those filename numbers are the playback rate and the channel count written into the WAV. They are separate from the per-packet **Opus Channels** column, and separate from the RTP timestamp clock.
 
 A video file from `rtp_process` or the macOS app drops the rate and the channel count: `0001_s_10.1.0.3_50000_d_10.1.0.4_50002_pt102.H264.csv`. The browser video name keeps them (`H264-90000-1`).
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stereo Opus RTP decodes to mono PCM whose length matches the timestamps."""
 
+import base64
 import json
 import socket
 import struct
@@ -102,11 +103,55 @@ def stereo_pcap(path):
     return len(audio)
 
 
+def wav_channels_and_samples(wav):
+    if len(wav) < 44 or wav[0:4] != b"RIFF" or wav[8:12] != b"WAVE":
+        return None
+    channels = int.from_bytes(wav[22:24], "little")
+    data_size = int.from_bytes(wav[40:44], "little")
+    if channels < 1 or data_size % (2 * channels):
+        return None
+    return channels, data_size // (2 * channels)
+
+
+def check_stream_json(stream_json, capture, key, frames):
+    selection = capture.parent / "opus-json-select.json"
+    selection.write_text(json.dumps({"streams": [{"key": key, "codec": "opus/48000/2"}]}))
+    result = subprocess.run(
+        [stream_json, str(capture), str(selection)],
+        check=False, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        return fail(result.stderr or result.stdout)
+    report = json.loads(result.stdout)
+    streams = report.get("streams") or []
+    if len(streams) != 1:
+        return fail("stream_json streams %s" % len(streams))
+    stream = streams[0]
+    csv_name = stream.get("csv_name") or ""
+    wav_name = stream.get("wav_name") or ""
+    if not csv_name.endswith("opus-48000-1.csv"):
+        return fail("browser csv is not labelled mono: " + csv_name)
+    if not wav_name.endswith("opus-48000-1.wav"):
+        return fail("browser wav is not labelled mono: " + wav_name)
+    if stream.get("wav_channels") != 1:
+        return fail("browser wav_channels %s" % stream.get("wav_channels"))
+    parsed = wav_channels_and_samples(base64.b64decode(stream.get("wav_base64") or ""))
+    if parsed is None:
+        return fail("browser wav header is not PCM")
+    channels, samples = parsed
+    expected = frames * 960
+    if channels != 1 or abs(samples - expected) > 960:
+        return fail("browser wav channels %s samples %s, timestamps cover about %s" % (channels, samples, expected))
+    print("opus stereo stream_json ok samples %s" % samples)
+    return 0
+
+
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("usage: check_opus_stereo.py <rtp_process>", file=sys.stderr)
+    if len(sys.argv) not in (2, 3):
+        print("usage: check_opus_stereo.py <rtp_process> [stream_json]", file=sys.stderr)
         return 2
     tool = sys.argv[1]
+    stream_json = sys.argv[2] if len(sys.argv) == 3 else ""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         capture = root / "stereo.pcap"
@@ -145,6 +190,10 @@ def main() -> int:
         if peak < 1000:
             return fail("pcm looks silent, peak %s" % peak)
         print("opus stereo duration ok samples %s expected %s peak %s" % (samples, expected, peak))
+        if stream_json:
+            status = check_stream_json(stream_json, capture, key, frames)
+            if status:
+                return status
     return 0
 
 
