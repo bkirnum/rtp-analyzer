@@ -1,4 +1,5 @@
 #include "audio_decode.hpp"
+#include "static_payload.hpp"
 
 #include <cstring>
 #include <string>
@@ -76,9 +77,7 @@ struct Spec {
 
 bool spec_for(const std::string& codec, Spec& spec) {
   if (codec == "opus/48000") {
-    // Ask for one channel. Otherwise the decoder emits stereo and a mono
-    // WAV header plays the clip at twice its real duration.
-    spec = {"opus", 48000, 1, 0, false};
+    spec = {"opus", 48000, decoded_pcm_channels(codec, 2), 0, false};
     return true;
   }
   if (codec == "G722/8000") {
@@ -154,7 +153,10 @@ class Decoder {
       return false;
     }
     if (spec.sample_rate > 0) ctx_->sample_rate = spec.sample_rate;
-    if (spec.channels > 0) av_channel_layout_default(&ctx_->ch_layout, spec.channels);
+    if (spec.channels > 0) {
+      av_channel_layout_default(&ctx_->ch_layout, spec.channels);
+      out_channels_ = spec.channels;
+    }
     if (spec.bits_per_coded_sample > 0) ctx_->bits_per_coded_sample = spec.bits_per_coded_sample;
     const int opened = avcodec_open2(ctx_, codec, nullptr);
     if (opened < 0) {
@@ -234,13 +236,15 @@ class Decoder {
   }
 
   bool ensure_swr(std::string& error) {
+    const int frame_channels = frame_->ch_layout.nb_channels > 0 ? frame_->ch_layout.nb_channels : 1;
+    const int out_channels = out_channels_ > 0 ? out_channels_ : frame_channels;
     if (swr_ && swr_rate_ == frame_->sample_rate && swr_format_ == frame_->format &&
-        swr_channels_ == frame_->ch_layout.nb_channels) {
+        swr_in_channels_ == frame_channels && swr_channels_ == out_channels) {
       return true;
     }
     swr_free(&swr_);
     AVChannelLayout out_layout;
-    av_channel_layout_default(&out_layout, frame_->ch_layout.nb_channels > 0 ? frame_->ch_layout.nb_channels : 1);
+    av_channel_layout_default(&out_layout, out_channels);
     const int created = swr_alloc_set_opts2(&swr_, &out_layout, AV_SAMPLE_FMT_S16, frame_->sample_rate, &frame_->ch_layout,
                                             static_cast<AVSampleFormat>(frame_->format), frame_->sample_rate, 0, nullptr);
     av_channel_layout_uninit(&out_layout);
@@ -250,7 +254,8 @@ class Decoder {
     }
     swr_rate_ = frame_->sample_rate;
     swr_format_ = frame_->format;
-    swr_channels_ = frame_->ch_layout.nb_channels;
+    swr_in_channels_ = frame_channels;
+    swr_channels_ = out_channels;
     channels = swr_channels_;
     sample_rate = swr_rate_;
     return true;
@@ -261,7 +266,9 @@ class Decoder {
   SwrContext* swr_ = nullptr;
   int swr_rate_ = 0;
   int swr_format_ = -1;
+  int swr_in_channels_ = 0;
   int swr_channels_ = 0;
+  int out_channels_ = 0;
   bool amr_ = false;
 };
 

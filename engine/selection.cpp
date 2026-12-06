@@ -1,5 +1,6 @@
 #include "process.hpp"
 #include "rtpmap.hpp"
+#include "static_payload.hpp"
 
 #include <cctype>
 
@@ -202,13 +203,13 @@ void process_stream_rate(const std::string& codec, const std::map<std::string, s
     if (codec.find("opus") != std::string::npos) {
       sample_rate = 48000;
       if (options.count("maxplaybackrate")) sample_rate = std::stoi(options.at("maxplaybackrate"));
-      if (options.count("stereo")) channels = 1 + std::stoi(options.at("stereo"));
     } else {
       const int clock = rtpmap_clock_rate(codec);
       if (clock > 0) sample_rate = clock;
       if (options.count("sample_rate")) sample_rate = std::stoi(options.at("sample_rate"));
       if (options.count("channels")) channels = std::stoi(options.at("channels"));
     }
+    channels = decoded_pcm_channels(codec, channels);
   } catch (...) {
     sample_rate = 8000;
     channels = 1;
