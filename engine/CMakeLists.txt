@@ -118,6 +118,10 @@ add_test(
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_static_payload_table.py"
 )
 add_test(
+  NAME rtpmap_clock_field
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_rtpmap_clock.py"
+)
+add_test(
   NAME linphone_small
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_linphone_small.py"
           "$<TARGET_FILE:rtp_detect>"
