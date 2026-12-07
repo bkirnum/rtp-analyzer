@@ -30,7 +30,7 @@ Mac-only pieces:
 - `apps/macos/RTP Analyzer App/SwiftUI/` — SwiftUI, `NSOpenPanel`, `DispatchQueue`, and the `@_cdecl` callbacks the parser calls back into.
 - `pcap_parser_wrapper.mm` / `pcap_parser_wrapper.h` — Objective-C, Foundation, `NSString`.
 - The bridging header, entitlements (app sandbox, user-selected read-only files, library-validation disabled), asset catalog, and the two test targets (Swift Testing and XCTest).
-- The Xcode project: `SDKROOT = macosx`, deployment target 15.4, Swift 5, hardened runtime, development team `LMQ4N7AAZH`, bundle id `Vonage.RTP-Analyzer-App`. It links `SwiftUI.framework` and the Homebrew FFmpeg 7.1.1 dylibs listed below, and passes `-lpcap`.
+- The Xcode project: `SDKROOT = macosx`, deployment target 15.4, Swift 5, hardened runtime, development team `LMQ4N7AAZH`, bundle id `com.kirnum.RTPAnalyzer`. The unit-test bundle id is `com.kirnum.RTPAnalyzerTests` and the UI-test bundle id is `com.kirnum.RTPAnalyzerUITests`. It links `SwiftUI.framework` and the Homebrew FFmpeg 7.1.1 dylibs listed below, and passes `-lpcap`.
 
 `parser_callbacks.c` is portable C. The symbols it calls are defined by the Swift file, so a Linux executable has to provide `CallbackUpdatePacketsParsed`, `CallbackFoundNewStream`, and `CallbackQueryForCodec`. The static library does not.
 

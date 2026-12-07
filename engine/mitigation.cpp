@@ -807,6 +807,30 @@ struct FlexOutcome {
   int64_t repair_window_us = 0;
 };
 
+// Playout or repair-window deadline of a lost packet. A dependency recovered
+// after this is not available for an FEC XOR of that packet. No reference
+// means the recovery delay is treated as zero, so there is no cutoff.
+bool usefulness_deadline(const StreamAcc& stream, const std::map<int64_t, double>& observed, int64_t ext, double limit,
+                         double& deadline) {
+  double nack_time = 0;
+  bool have_nack = false;
+  for (const NackMessage& message : stream.nacks) {
+    for (uint16_t seq : message.seqs) {
+      if (!same_raw(ext, seq)) continue;
+      if (!have_nack || message.time < nack_time) nack_time = message.time;
+      have_nack = true;
+    }
+  }
+  if (have_nack) {
+    deadline = nack_time + limit + 1e-6;
+    return true;
+  }
+  const auto seen = observed.find(ext);
+  if (seen == observed.end()) return false;
+  deadline = seen->second + limit + 1e-6;
+  return true;
+}
+
 FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const std::vector<FlexRepair>& repairs,
                           const std::map<std::string, Presence>& presence, const std::set<int64_t>& wire,
                           const std::map<int64_t, double>& observed, int64_t hint,
@@ -879,7 +903,7 @@ FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const 
     if (ext < other->min_ext || ext > other->max_ext) return false;
     return !other->arrived.count(ext) && !other->occupied.count(ext);
   };
-  auto direct_time = [&](uint32_t ssrc, int64_t ext, bool use_other, double& time) {
+  auto direct_time = [&](uint32_t ssrc, int64_t ext, double& time) {
     bool have = false;
     double best = 0;
     auto take = [&](double candidate) {
@@ -889,14 +913,6 @@ FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const 
     if (ssrc == stream.ssrc) {
       const auto media = media_time.find(ext);
       if (media != media_time.end()) take(media->second);
-      if (use_other) {
-        const auto found = attempts.find(ext);
-        if (found != attempts.end()) {
-          for (const Attempt& attempt : found->second) {
-            if (attempt.technique == "rtx" || attempt.technique == "red" || attempt.technique == "fec") take(attempt.time);
-          }
-        }
-      }
     } else {
       const Presence* other = presence_for(ssrc);
       if (other) {
@@ -911,43 +927,88 @@ FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const 
     return true;
   };
 
+  // RTX, RED, and ULPFEC count as present only when that recovery is available
+  // by the deadline of the packet this repair would reconstruct. The deadline
+  // is the SDP repair-window when the session has one, otherwise the playout
+  // window. The first pass ignores those recoveries. The second pass uses them.
+  const double flex_limit = outcome.have_repair_window ? static_cast<double>(outcome.repair_window_us) / 1000000.0
+                                                        : options.playout_window_s;
   std::map<std::pair<uint32_t, int64_t>, double> flex_time;
   auto converge = [&](bool use_other) {
     for (int guard = 0; guard < 256; ++guard) {
       std::map<std::pair<uint32_t, int64_t>, double> proposals;
       for (const FlexCover& cover : covers) {
-        struct Miss {
-          uint32_t ssrc;
-          int64_t ext;
+        struct Slot {
+          uint32_t ssrc = 0;
+          int64_t ext = 0;
+          bool media = false;
+          double media_time = 0;
+          bool repair = false;
+          double repair_time = 0;
+          bool flex_only = false;
+          bool hole = false;
         };
-        std::vector<Miss> missing;
-        std::vector<Miss> flex_only;
+        std::vector<Slot> slots;
         std::set<std::pair<uint32_t, int64_t>> seen;
-        double ready = cover.time;
-        double ready_direct = cover.time;
         bool blocked = false;
         for (const FlexCovered& item : cover.seqs) {
           const int64_t ext = ext_of(item);
           if (!seen.insert({item.ssrc, ext}).second) continue;
+          Slot slot;
+          slot.ssrc = item.ssrc;
+          slot.ext = ext;
+          double arrived = 0;
+          if (direct_time(item.ssrc, ext, arrived)) {
+            slot.media = true;
+            slot.media_time = arrived;
+            slots.push_back(slot);
+            continue;
+          }
+          bool have_direct = false;
           double direct = 0;
-          if (direct_time(item.ssrc, ext, use_other, direct)) {
-            if (direct > ready) ready = direct;
-            if (direct > ready_direct) ready_direct = direct;
+          if (use_other && item.ssrc == stream.ssrc) {
+            const auto found = attempts.find(ext);
+            if (found != attempts.end()) {
+              for (const Attempt& attempt : found->second) {
+                if (attempt.technique != "rtx" && attempt.technique != "red" && attempt.technique != "fec") continue;
+                if (!have_direct || attempt.time < direct) direct = attempt.time;
+                have_direct = true;
+              }
+            }
+          }
+          const auto flex = flex_time.find({item.ssrc, ext});
+          const bool have_flex = flex != flex_time.end();
+          if (!have_direct && !have_flex) {
+            if (!is_hole(item.ssrc, ext)) {
+              blocked = true;
+              break;
+            }
+            slot.hole = true;
+            slots.push_back(slot);
             continue;
           }
-          const auto recovered = flex_time.find({item.ssrc, ext});
-          if (recovered != flex_time.end()) {
-            if (recovered->second > ready) ready = recovered->second;
-            flex_only.push_back(Miss{item.ssrc, ext});
-            continue;
+          slot.repair = true;
+          if (have_flex && (!have_direct || flex->second < direct)) {
+            slot.repair_time = flex->second;
+            slot.flex_only = !have_direct;
+          } else {
+            slot.repair_time = direct;
           }
-          if (!is_hole(item.ssrc, ext)) {
-            blocked = true;
-            break;
-          }
-          missing.push_back(Miss{item.ssrc, ext});
+          slots.push_back(slot);
         }
         if (blocked) continue;
+
+        // Another SSRC has no NACK or gap time on this stream, so this cutoff
+        // does not apply when that SSRC is the packet being repaired. Those
+        // recoveries are not counted on this report. A dependency of our own
+        // packet is still checked against our deadline, and a protected packet
+        // that never arrived still blocks the mask.
+        auto in_time = [&](uint32_t candidate_ssrc, int64_t candidate_ext, double when) {
+          if (candidate_ssrc != stream.ssrc) return true;
+          double deadline = 0;
+          if (!usefulness_deadline(stream, observed, candidate_ext, flex_limit, deadline)) return true;
+          return when <= deadline;
+        };
         auto propose = [&](uint32_t ssrc, int64_t ext, double when) {
           const auto key = std::make_pair(ssrc, ext);
           const auto have = flex_time.find(key);
@@ -955,8 +1016,55 @@ FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const 
           const auto prop = proposals.find(key);
           if (prop == proposals.end() || when < prop->second) proposals[key] = when;
         };
-        if (missing.size() == 1) propose(missing[0].ssrc, missing[0].ext, ready);
-        else if (missing.empty() && flex_only.size() == 1) propose(flex_only[0].ssrc, flex_only[0].ext, ready_direct);
+
+        for (const Slot& candidate : slots) {
+          if (!candidate.hole) continue;
+          double ready = cover.time;
+          bool ok = true;
+          for (const Slot& other : slots) {
+            if (other.ssrc == candidate.ssrc && other.ext == candidate.ext) continue;
+            if (other.media) {
+              if (other.media_time > ready) ready = other.media_time;
+              continue;
+            }
+            if (other.repair && in_time(candidate.ssrc, candidate.ext, other.repair_time)) {
+              if (other.repair_time > ready) ready = other.repair_time;
+              continue;
+            }
+            ok = false;
+            break;
+          }
+          if (ok) propose(candidate.ssrc, candidate.ext, ready);
+        }
+
+        int flex_only_count = 0;
+        bool any_hole = false;
+        const Slot* sole_flex = nullptr;
+        for (const Slot& slot : slots) {
+          if (slot.hole) any_hole = true;
+          if (slot.flex_only) {
+            ++flex_only_count;
+            sole_flex = &slot;
+          }
+        }
+        if (!any_hole && flex_only_count == 1 && sole_flex != nullptr) {
+          double ready_direct = cover.time;
+          bool ok = true;
+          for (const Slot& other : slots) {
+            if (other.ssrc == sole_flex->ssrc && other.ext == sole_flex->ext) continue;
+            if (other.media) {
+              if (other.media_time > ready_direct) ready_direct = other.media_time;
+              continue;
+            }
+            if (other.repair && !other.flex_only && in_time(sole_flex->ssrc, sole_flex->ext, other.repair_time)) {
+              if (other.repair_time > ready_direct) ready_direct = other.repair_time;
+              continue;
+            }
+            ok = false;
+            break;
+          }
+          if (ok) propose(sole_flex->ssrc, sole_flex->ext, ready_direct);
+        }
       }
       if (proposals.empty()) return;
       bool changed = false;
@@ -996,10 +1104,7 @@ FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const 
       attempt.basis = "loss";
       attempt.delay = when - loss_time;
     }
-    const double limit = outcome.have_repair_window
-                             ? static_cast<double>(outcome.repair_window_us) / 1000000.0
-                             : options.playout_window_s;
-    attempt.late = attempt.delay > limit + 1e-6;
+    attempt.late = attempt.delay > flex_limit + 1e-6;
     attempts[ext].push_back(attempt);
   }
   return outcome;
@@ -1235,9 +1340,14 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
   }
 
   // One FEC packet recovers a loss only when every other sequence in its mask
-  // is already known. A packet recovered here becomes known for the next pass,
-  // so overlapping masks can fill more than one hole. A direct recovery keeps
-  // the FEC packet's arrival time, which is what a single pass recorded.
+  // is already known. A received packet is known. A packet recovered by RTX,
+  // RED, or an earlier pass of this loop is known only when that recovery is
+  // no later than the playout deadline of the packet this mask would repair.
+  // That is the same cutoff FlexFEC uses, with the repair-window in place of
+  // the playout window when SDP provides one. A packet recovered here becomes
+  // known for the next pass, so overlapping masks can fill more than one hole.
+  // A direct recovery keeps the FEC packet's arrival time, which is what a
+  // single pass recorded.
   {
     std::map<int64_t, double> recovered_at;
     auto locate = [&](uint16_t raw, bool& in_wire, bool& in_received, int64_t& ext) {
@@ -1260,37 +1370,65 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
     for (int guard = 0; guard < 256; ++guard) {
       std::map<int64_t, double> proposals;
       for (const FecCopy& fec : stream.fecs) {
-        int missing = 0;
-        int64_t missing_ext = 0;
-        bool blocked = false;
-        double ready = fec.time;
+        struct Entry {
+          int64_t ext = 0;
+          bool received = false;
+        };
+        std::vector<Entry> entries;
         std::set<int64_t> seen;
+        bool blocked = false;
         for (uint16_t raw : fec.seqs) {
           bool in_wire = false;
           bool in_received = false;
           int64_t ext = 0;
           locate(raw, in_wire, in_received, ext);
-          if (in_wire) {
-            if (!seen.insert(ext).second) continue;
-            const auto have = recovered_at.find(ext);
-            if (have != recovered_at.end()) {
-              if (have->second > ready) ready = have->second;
-              continue;
-            }
-            missing++;
-            missing_ext = ext;
-            continue;
-          }
-          if (!in_received) {
+          if (!in_wire && !in_received) {
             blocked = true;
             break;
           }
+          if (!seen.insert(ext).second) continue;
+          Entry entry;
+          entry.ext = ext;
+          entry.received = in_received;
+          entries.push_back(entry);
         }
-        if (blocked || missing != 1 || !wire.count(missing_ext)) continue;
-        const auto already = recovered_at.find(missing_ext);
-        if (already != recovered_at.end() && already->second <= ready + 1e-12) continue;
-        const auto prop = proposals.find(missing_ext);
-        if (prop == proposals.end() || ready < prop->second) proposals[missing_ext] = ready;
+        if (blocked) continue;
+        for (const Entry& candidate : entries) {
+          if (candidate.received || recovered_at.count(candidate.ext)) continue;
+          double deadline = 0;
+          const bool have_deadline =
+              usefulness_deadline(stream, observed, candidate.ext, options.playout_window_s, deadline);
+          double ready = fec.time;
+          bool ok = true;
+          for (const Entry& other : entries) {
+            if (other.ext == candidate.ext || other.received) continue;
+            double supplied = 0;
+            bool have_supplied = false;
+            const auto prior = recovered_at.find(other.ext);
+            if (prior != recovered_at.end()) {
+              supplied = prior->second;
+              have_supplied = true;
+            }
+            const auto found = attempts.find(other.ext);
+            if (found != attempts.end()) {
+              for (const Attempt& attempt : found->second) {
+                if (attempt.technique != "rtx" && attempt.technique != "red") continue;
+                if (!have_supplied || attempt.time < supplied) supplied = attempt.time;
+                have_supplied = true;
+              }
+            }
+            if (!have_supplied || (have_deadline && supplied > deadline)) {
+              ok = false;
+              break;
+            }
+            if (supplied > ready) ready = supplied;
+          }
+          if (!ok || !wire.count(candidate.ext)) continue;
+          const auto already = recovered_at.find(candidate.ext);
+          if (already != recovered_at.end() && already->second <= ready + 1e-12) continue;
+          const auto prop = proposals.find(candidate.ext);
+          if (prop == proposals.end() || ready < prop->second) proposals[candidate.ext] = ready;
+        }
       }
       if (proposals.empty()) break;
       bool changed = false;
@@ -1517,7 +1655,7 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
   window << std::fixed << std::setprecision(0) << (options.playout_window_s * 1000.0);
   if (report.flexfec && report.flexfec_decoded) {
     std::string note =
-        "FlexFEC counts a lost media packet when one repair packet protects it and exactly one protected packet is still missing. After that recovery, the masks are tried again, so row and column repair can fill more than one loss. The Technique value is FlexFEC. A mask that still has two or more holes recovers none of them.";
+        "FlexFEC counts a lost media packet when one repair packet protects it and exactly one protected packet is still missing. A packet recovered by RTX, RED, ULPFEC, or an earlier FlexFEC pass counts as present only when that recovery is no later than the deadline of the packet being repaired. After that recovery, the masks are tried again, so row and column repair can fill more than one loss. The Technique value is FlexFEC. A mask that still has two or more holes recovers none of them.";
     if (flex_outcome.have_repair_window) {
       note += " SDP repair-window is " + std::to_string(flex_outcome.repair_window_us / 1000) +
               " ms and is the FlexFEC lateness limit.";
@@ -1535,7 +1673,7 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
   }
   if (report.ulpfec) {
     report.notes.push_back(
-        "ULPFEC counts a lost media packet when one FEC packet's mask covers it and every other sequence in that mask was received or already recovered by another ULPFEC packet. The masks are tried again until no further packet can be recovered. A mask that still has two or more holes recovers none of them. The Technique value is fec.");
+        "ULPFEC counts a lost media packet when one FEC packet's mask covers it and every other sequence in that mask is known. A received packet is known. A packet recovered by RTX, RED, or another ULPFEC packet is known only when that recovery is no later than the playout deadline of the packet being repaired, the same rule FlexFEC uses with its repair-window or the playout window. The masks are tried again until no further packet can be recovered. A mask that still has two or more holes recovers none of them. The Technique value is fec.");
   }
   if (report.nack || report.rtx || report.red || report.ulpfec || report.flexfec || report.opus_inband_fec || report.wire_lost) {
     std::string late_note =
