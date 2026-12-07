@@ -24,7 +24,7 @@ def run(args):
 
 def main() -> int:
     if len(sys.argv) != 4:
-        print("usage: check_wasm_detect.py <rtp_detect> <rtp_detect.js> <linphone_small.pcap>", file=sys.stderr)
+        print("usage: check_wasm_detect.py <rtp_detect> <rtp_detect.js> <synthetic_call.pcap>", file=sys.stderr)
         return 2
     native_tool, wasm_js, capture = sys.argv[1:]
     native = run([native_tool, capture, "--json"])

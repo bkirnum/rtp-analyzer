@@ -39,3 +39,6 @@ cmake-build-*/
 *.a
 *.so
 *.dylib
+
+# Local history-scrub expressions. Never commit this. scripts/scrub-history.sh writes it outside the repo.
+scripts/scrub-replacements.txt

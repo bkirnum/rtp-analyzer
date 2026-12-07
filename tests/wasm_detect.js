@@ -1,4 +1,4 @@
-// node tests/wasm_detect.js web/rtp_detect.js tests/data/linphone_small.pcap
+// node tests/wasm_detect.js web/rtp_detect.js tests/data/synthetic_call.pcap
 const fs = require("fs");
 const createRtpDetect = require(require("path").resolve(process.argv[2]));
 
