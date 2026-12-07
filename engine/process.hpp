@@ -21,6 +21,7 @@ struct ProcessRequest {
   std::vector<StreamSelection> streams;
   // A recovery later than this is counted as late. 200 ms approximates a
   // playout buffer for audio and video. rtp_process --playout-ms overrides it.
+  // FlexFEC uses the SDP repair-window instead when that fmtp is present.
   double playout_window_s = 0.2;
 };
 

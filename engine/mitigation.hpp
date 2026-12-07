@@ -12,13 +12,18 @@
 // hole. A recovery is in time when it arrives within playout_window_s of the
 // NACK that named the sequence, or of the media packet that revealed the gap
 // when no NACK named it. The window defaults to 200 ms and is an approximation
-// for audio and video, not a measured jitter buffer.
+// for audio and video, not a measured jitter buffer. FlexFEC uses the SDP
+// repair-window (microseconds) as that limit when the session provides one,
+// and the playout window otherwise.
 //
-// Opus in-band FEC is detected only. The Opus LBRR flag is inside the SILK
-// frame, not the TOC byte, so it is not counted.
+// Opus in-band FEC (LBRR) is counted when useinbandfec=1. A lost packet is
+// recovered when the next sequence arrives in time and the first byte of its
+// first SILK frame has the LBRR flag set. That copy is low-bitrate, so the
+// Technique is LBRR and the count is recovered_lbrr, not recovered_fec.
 // ULPFEC (RFC 5109) counts a loss when one FEC packet's mask covers it and
-// every other sequence in that mask was received. Several ULPFEC packets
-// are not solved as a group.
+// every other sequence in that mask was received or already recovered by
+// another ULPFEC packet. Masks are tried again until nothing further is
+// recovered, the same iteration FlexFEC uses for a row and a column.
 // FlexFEC counts a loss the same way, then tries the masks again so a row
 // and a column (or two overlapping masks) can recover more than one packet.
 // RFC 8627 and flexfec-03 (WebRTC) headers are both read. The per-loss
@@ -76,6 +81,8 @@ struct MitigationReport {
   bool ulpfec = false;
   bool flexfec = false;
   bool flexfec_decoded = false;
+  bool flexfec_repair_window = false;
+  double flexfec_repair_window_s = 0;
   bool opus_inband_fec = false;
   bool opus_inband_fec_counted = false;
   uint64_t media_packets = 0;
@@ -86,6 +93,7 @@ struct MitigationReport {
   uint64_t recovered_rtx = 0;
   uint64_t recovered_red = 0;
   uint64_t recovered_fec = 0;
+  uint64_t recovered_lbrr = 0;
   uint64_t recovered = 0;
   uint64_t late_recoveries = 0;
   uint64_t residual_lost = 0;

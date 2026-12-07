@@ -107,6 +107,7 @@
     rtx: "#1f4b99",
     red: "#7c3aed",
     fec: "#0e7490",
+    lbrr: "#be185d",
     late: "#667085",
   };
 
@@ -989,18 +990,23 @@
     const delay = rtxDelayPoints(report);
     const burst = burstRecoverySummary(detected, report);
     const windowMs = Math.round(delay.windowS * 1000);
+    const repairMs = report.flexfec_repair_window ? Math.round(Number(report.flexfec_repair_window_s) * 1000) : null;
+    const windowClause = repairMs == null
+      ? "inside " + windowMs + " ms"
+      : "inside " + windowMs + " ms, while FlexFEC uses the SDP repair-window of " + repairMs + " ms";
     const summary = "Wire loss " + (report.wire_lost || 0)
       + " · residual " + (report.residual_lost || 0)
       + " · RTX " + (report.recovered_rtx || 0)
       + " · RED " + (report.recovered_red || 0)
       + " · FEC " + (report.recovered_fec || 0)
+      + " · LBRR " + (report.recovered_lbrr || 0)
       + " · late " + (report.late_recoveries || 0)
       + " · NACKs " + (report.nack_requests || 0)
       + (burst ? " · " + burst : "");
     const notes = (report.notes || []).join(" ");
     return {
       summary: summary,
-      caption: "The red line is packets lost on the wire. The green line is what is still lost after RTX, RED, ULPFEC, and FlexFEC recoveries that arrived inside " + windowMs + " ms. Markers sit on the wire-loss line when a recovery arrives. RTX delay is from the NACK that named the sequence, or from the packet that revealed the gap when there was no NACK. Teal markers are ULPFEC and FlexFEC. Opus in-band FEC is detected only and is not in these counts. " + notes,
+      caption: "The red line is packets lost on the wire. The green line is what is still lost after RTX, RED, ULPFEC, FlexFEC, and Opus LBRR recoveries that arrived " + windowClause + ". Markers sit on the wire-loss line when a recovery arrives. RTX delay is from the NACK that named the sequence, or from the packet that revealed the gap when there was no NACK. Teal markers are ULPFEC and FlexFEC. Rose markers are Opus LBRR, a low-bitrate copy of the previous frame, separate from full-fidelity FEC. " + notes,
       modes: [
         {
           id: "loss",
@@ -1015,6 +1021,7 @@
               { name: "RTX", color: COLOR.rtx, kind: "markers", points: recoveryMarkers(report, "rtx", false) },
               { name: "RED", color: COLOR.red, kind: "markers", points: recoveryMarkers(report, "red", false) },
               { name: "FEC", color: COLOR.fec, kind: "markers", points: recoveryMarkers(report, "fec", false) },
+              { name: "LBRR", color: COLOR.lbrr, kind: "markers", points: recoveryMarkers(report, "LBRR", false) },
               { name: "Late", color: COLOR.late, kind: "markers", points: recoveryMarkers(report, "", true) },
             ],
           }],
