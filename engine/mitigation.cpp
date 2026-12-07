@@ -998,6 +998,11 @@ FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const 
         }
         if (blocked) continue;
 
+        // Another SSRC has no NACK or gap time on this stream, so this cutoff
+        // does not apply when that SSRC is the packet being repaired. Those
+        // recoveries are not counted on this report. A dependency of our own
+        // packet is still checked against our deadline, and a protected packet
+        // that never arrived still blocks the mask.
         auto in_time = [&](uint32_t candidate_ssrc, int64_t candidate_ext, double when) {
           if (candidate_ssrc != stream.ssrc) return true;
           double deadline = 0;
@@ -1099,10 +1104,7 @@ FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const 
       attempt.basis = "loss";
       attempt.delay = when - loss_time;
     }
-    const double limit = outcome.have_repair_window
-                             ? static_cast<double>(outcome.repair_window_us) / 1000000.0
-                             : options.playout_window_s;
-    attempt.late = attempt.delay > limit + 1e-6;
+    attempt.late = attempt.delay > flex_limit + 1e-6;
     attempts[ext].push_back(attempt);
   }
   return outcome;

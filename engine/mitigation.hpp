@@ -21,14 +21,20 @@
 // first SILK frame has the LBRR flag set. That copy is low-bitrate, so the
 // Technique is LBRR and the count is recovered_lbrr, not recovered_fec.
 // ULPFEC (RFC 5109) counts a loss when one FEC packet's mask covers it and
-// every other sequence in that mask was received or already recovered by
-// another ULPFEC packet. Masks are tried again until nothing further is
-// recovered, the same iteration FlexFEC uses for a row and a column.
-// FlexFEC counts a loss the same way, then tries the masks again so a row
-// and a column (or two overlapping masks) can recover more than one packet.
-// RFC 8627 and flexfec-03 (WebRTC) headers are both read. The per-loss
-// Technique for those recoveries is FlexFEC. They are included in
-// recovered_fec. A mask with two or more holes still recovers nothing.
+// every other sequence in that mask is known. A received packet is known. A
+// packet recovered by RTX, RED, or an earlier ULPFEC pass is known only when
+// that recovery is no later than the playout deadline of the packet being
+// repaired. Masks are tried again until nothing further is recovered, the
+// same iteration FlexFEC uses for a row and a column.
+// FlexFEC counts a loss the same way. A packet recovered by RTX, RED, ULPFEC,
+// or an earlier FlexFEC pass is known only when that recovery is no later
+// than the deadline of the packet being repaired. That deadline is the SDP
+// repair-window when the session provides one, and the playout window
+// otherwise. A chained FlexFEC or ULPFEC recovery is held to that deadline
+// on the first pass as well. RFC 8627 and flexfec-03 (WebRTC) headers are
+// both read. The per-loss Technique for those recoveries is FlexFEC. They
+// are included in recovered_fec. A mask with two or more holes still
+// recovers nothing.
 
 struct MitigationOptions {
   double playout_window_s = 0.2;

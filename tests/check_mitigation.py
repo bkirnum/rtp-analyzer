@@ -336,14 +336,14 @@ def draft_flex_mask(groups):
     return head + body
 
 
-def flex_sdp(port, lines, groups):
+def flex_sdp(port, lines, groups, payloads="96 99"):
     sdp = [
         "v=0",
         "o=- 1 1 IN IP4 10.1.0.1",
         "s=-",
         "c=IN IP4 10.1.0.2",
         "t=0 0",
-        "m=video %d RTP/AVPF 96 99" % port,
+        "m=video %d RTP/AVPF %s" % (port, payloads),
         "a=rtpmap:96 VP8/90000",
         "a=rtcp-fb:96 nack",
     ]
@@ -497,14 +497,33 @@ def flex_rows(name, report, expected):
     return 0
 
 
-def flex_timed_capture(port, media, repair, flex_offset, repair_window):
+def flex_timed_capture(port, media, repair, flex_offset, repair_window, rtx_offset=None):
     lines = ["a=rtpmap:99 flexfec/90000"]
     if repair_window is not None:
         lines.append("a=fmtp:99 repair-window=%d" % repair_window)
-    sdp = flex_sdp(port, lines, [(media, repair)])
+    payloads = "96 99"
+    rtx_ssrc = None
+    if rtx_offset is not None:
+        # Two holes under the mask. RTX repairs 12 on the second pass, which
+        # can repair 13 only when that copy is inside the FlexFEC deadline.
+        rtx_ssrc = repair + 1
+        payloads = "96 97 99"
+        lines = [
+            "a=rtpmap:97 rtx/90000",
+            "a=fmtp:97 apt=96",
+            "a=ssrc-group:FID %d %d" % (media, rtx_ssrc),
+        ] + lines
+    sdp = flex_sdp(port, lines, [(media, repair)], payloads)
     t0 = 1001.0
     items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(sdp)))]
-    add_media(items, t0, port, media, [(10, 0, 0.000), (11, 3000, 0.020), (12, 6000, 0.040), (14, 12000, 0.060)])
+    if rtx_offset is None:
+        add_media(items, t0, port, media, [(10, 0, 0.000), (11, 3000, 0.020), (12, 6000, 0.040), (14, 12000, 0.060)])
+    else:
+        add_media(items, t0, port, media, [(10, 0, 0.000), (11, 3000, 0.020), (14, 12000, 0.060)])
+        items.append((t0 + rtx_offset, ipv4_udp(
+            "10.1.0.1", "10.1.0.2", 40000, port,
+            rtp(97, 1, 480, rtx_ssrc, struct.pack(">H", 12) + b"\x10\x00\x00\x00"),
+        )))
     add_flex(items, t0, port, repair, flex_offset, rtp(99, 1, 0, repair, rfc_flex_mask(10, [0, 1, 2, 3, 4])))
     return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, media)
 
@@ -1047,6 +1066,88 @@ def main() -> int:
         return status
     if not any("repair-window is 50 ms" in note for note in tight.get("notes") or []):
         return fail("tight repair-window note: " + json.dumps(tight.get("notes")))
+
+    # Loss of 12 and 13 is revealed at 60 ms. RTX for 12 at 100 ms is inside the
+    # 200 ms playout window, which is the deadline when SDP has no repair-window.
+    # The second pass uses that copy to recover 13.
+    flex_rtx_blob, flex_rtx_key = flex_timed_capture(5036, 120, 121, 0.080, None, 0.100)
+    status = run_case(
+        processors, "flexfec rtx in time", flex_rtx_blob, flex_rtx_key, None,
+        {
+            "wire_lost": 2, "recovered_rtx": 1, "recovered_fec": 1, "recovered": 2,
+            "residual_lost": 0, "late_recoveries": 0, "media_packets": 3, "rtx_received": 1,
+        },
+        flags={"flexfec": True, "flexfec_decoded": True, "flexfec_repair_window": False, "rtx": True, "ulpfec": False},
+    )
+    if status:
+        return status
+    try:
+        _stream, flex_rtx = report_of(process_native(stream_json, flex_rtx_blob, [{"key": flex_rtx_key}]), flex_rtx_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("flexfec rtx in time", flex_rtx, {
+        12: {"technique": "rtx", "basis": "loss", "late": False, "delay_s": 0.040},
+        13: {"technique": "FlexFEC", "basis": "loss", "late": False, "delay_s": 0.040},
+    })
+    if status:
+        return status
+    flex_13 = [item for item in flex_rtx.get("recoveries") or [] if item.get("seq") == 13]
+    if len(flex_13) != 1 or not near(flex_13[0].get("t"), 0.100):
+        return fail("flexfec waited for rtx " + json.dumps(flex_rtx.get("recoveries")))
+    if not any("no repair-window" in note for note in flex_rtx.get("notes") or []):
+        return fail("flexfec rtx in time fell back to a repair-window: " + json.dumps(flex_rtx.get("notes")))
+
+    # The same two holes with RTX at 400 ms. That is 340 ms after the gap was
+    # revealed, past the 200 ms playout window. The second pass used to treat
+    # the late copy as known and record a late FlexFEC recovery of 13. It must
+    # not: 13 has no recovery at all.
+    flex_late_blob, flex_late_key = flex_timed_capture(5038, 130, 131, 0.080, None, 0.400)
+    status = run_case(
+        processors, "flexfec rtx late", flex_late_blob, flex_late_key, None,
+        {
+            "wire_lost": 2, "recovered_rtx": 0, "recovered_fec": 0, "recovered": 0,
+            "residual_lost": 2, "late_recoveries": 1, "media_packets": 3, "rtx_received": 1,
+        },
+        flags={"flexfec": True, "flexfec_decoded": True, "flexfec_repair_window": False, "rtx": True},
+    )
+    if status:
+        return status
+    try:
+        _stream, flex_late = report_of(process_native(stream_json, flex_late_blob, [{"key": flex_late_key}]), flex_late_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("flexfec rtx late", flex_late, {
+        12: {"technique": "rtx", "basis": "loss", "late": True, "delay_s": 0.340},
+    })
+    if status:
+        return status
+
+    # Same 340 ms RTX, with a 1000 ms repair-window. The copy is late for the
+    # playout window and in time for FlexFEC, so the second pass recovers 13.
+    # With no repair-window the case above leaves 13 unrecovered.
+    flex_wide_blob, flex_wide_key = flex_timed_capture(5044, 140, 141, 0.080, 1000000, 0.400)
+    status = run_case(
+        processors, "flexfec rtx repair-window", flex_wide_blob, flex_wide_key, None,
+        {
+            "wire_lost": 2, "recovered_rtx": 0, "recovered_fec": 1, "recovered": 1,
+            "residual_lost": 1, "late_recoveries": 1, "media_packets": 3, "rtx_received": 1,
+        },
+        flags={"flexfec": True, "flexfec_decoded": True, "flexfec_repair_window": True, "rtx": True},
+    )
+    if status:
+        return status
+    try:
+        _stream, flex_wide = report_of(process_native(stream_json, flex_wide_blob, [{"key": flex_wide_key}]), flex_wide_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("flexfec rtx repair-window", flex_wide, {
+        12: {"technique": "rtx", "basis": "loss", "late": True, "delay_s": 0.340},
+        13: {"technique": "FlexFEC", "basis": "loss", "late": False, "delay_s": 0.340},
+    })
+    if status:
+        return status
+    if not any("repair-window is 1000 ms" in note for note in flex_wide.get("notes") or []):
+        return fail("flexfec rtx repair-window note: " + json.dumps(flex_wide.get("notes")))
 
     overlap_blob, overlap_key = ulpfec_overlap_capture()
     status = run_case(
