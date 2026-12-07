@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic loss-mitigation captures. Never a real or Vonage capture.
+"""Synthetic loss-mitigation captures. Never a real packet capture.
 
 Usage:
   check_mitigation.py <stream_json> <rtp_process> [rtp_detect.js]
