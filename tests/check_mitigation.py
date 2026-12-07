@@ -497,6 +497,83 @@ def flex_rows(name, report, expected):
     return 0
 
 
+def flex_timed_capture(port, media, repair, flex_offset, repair_window):
+    lines = ["a=rtpmap:99 flexfec/90000"]
+    if repair_window is not None:
+        lines.append("a=fmtp:99 repair-window=%d" % repair_window)
+    sdp = flex_sdp(port, lines, [(media, repair)])
+    t0 = 1001.0
+    items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(sdp)))]
+    add_media(items, t0, port, media, [(10, 0, 0.000), (11, 3000, 0.020), (12, 6000, 0.040), (14, 12000, 0.060)])
+    add_flex(items, t0, port, repair, flex_offset, rtp(99, 1, 0, repair, rfc_flex_mask(10, [0, 1, 2, 3, 4])))
+    return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, media)
+
+
+def ulpfec_overlap_capture():
+    port, media = 5050, 0x60
+    sdp = [
+        "v=0",
+        "o=- 1 1 IN IP4 10.1.0.1",
+        "s=-",
+        "c=IN IP4 10.1.0.2",
+        "t=0 0",
+        "m=video %d RTP/AVPF 96 98" % port,
+        "a=rtpmap:96 VP8/90000",
+        "a=rtpmap:98 ulpfec/90000",
+    ]
+    t0 = 1001.0
+    items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(sdp)))]
+    add_media(items, t0, port, media, [(10, 0, 0.000), (11, 3000, 0.020), (14, 12000, 0.080)])
+    # Mask over 12, 13, 14 arrives before 12 can be recovered, so the first pass leaves both holes.
+    items.append((t0 + 0.090, ipv4_udp(
+        "10.1.0.1", "10.1.0.2", 40000, port, rtp(98, 30, 15000, media, ulpfec_payload(12, [0, 1, 2])),
+    )))
+    # Mask over 10, 11, 12 has a single hole. Recovering 12 lets the earlier mask recover 13.
+    items.append((t0 + 0.110, ipv4_udp(
+        "10.1.0.1", "10.1.0.2", 40000, port, rtp(98, 31, 18000, media, ulpfec_payload(10, [0, 1, 2])),
+    )))
+    return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, media)
+
+
+def opus_payload(kind):
+    # Config 1 is SILK narrowband, 20 ms, mono, one frame. LBRR is bit 6 of the
+    # first frame byte. Bit 7 is VAD. Config 19 is CELT, which has no LBRR.
+    if kind == "lbrr":
+        return bytes([0x08, 0x40, 0x11, 0x22])
+    if kind == "vad":
+        return bytes([0x08, 0x80, 0x11, 0x22])
+    if kind == "celt":
+        return bytes([0x98, 0x40, 0x11, 0x22])
+    return bytes([0x08, 0x00, 0x11, 0x22])
+
+
+def opus_sdp(port):
+    return [
+        "v=0",
+        "o=- 1 1 IN IP4 10.1.0.1",
+        "s=-",
+        "c=IN IP4 10.1.0.2",
+        "t=0 0",
+        "m=audio %d RTP/AVP 111" % port,
+        "a=rtpmap:111 opus/48000/2",
+        "a=fmtp:111 useinbandfec=1",
+        "a=rtcp-fb:111 nack",
+    ]
+
+
+def opus_lbrr_capture(port, ssrc, rows, nack):
+    t0 = 1001.0
+    items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(opus_sdp(port))))]
+    for seq, timestamp, offset, kind in rows:
+        items.append((t0 + offset, ipv4_udp(
+            "10.1.0.1", "10.1.0.2", 40000, port, rtp(111, seq, timestamp, ssrc, opus_payload(kind)),
+        )))
+    if nack is not None:
+        nack_at, pid = nack
+        items.append((t0 + nack_at, ipv4_udp("10.1.0.2", "10.1.0.1", 5003, 40000, rtcp_nack(99, ssrc, [(pid, 0)]))))
+    return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, ssrc)
+
+
 def plain_capture():
     ssrc = 0x40
     t0 = 1001.0
@@ -534,8 +611,9 @@ def run_case(processors, name, blob, stream_key, codec, expected, delays=None, f
                 return fail(name + " via " + label + " did not describe the Opus LBRR limit")
         if flags and flags.get("flexfec") and not any("FlexFEC" in note for note in report.get("notes") or []):
             return fail(name + " via " + label + " did not mention FlexFEC")
-        if report.get("opus_inband_fec_counted"):
-            return fail(name + " via " + label + " counted Opus in-band FEC")
+        want_counted = bool((flags or {}).get("opus_inband_fec_counted", False))
+        if bool(report.get("opus_inband_fec_counted")) != want_counted:
+            return fail(name + " via " + label + " opus_inband_fec_counted=" + str(report.get("opus_inband_fec_counted")))
         header = (_stream.get("csv") or "").splitlines()[0]
         if "Delay Basis" in header or not header.startswith("No., PCAP No."):
             return fail(name + " via " + label + " changed the per-packet CSV header")
@@ -698,6 +776,8 @@ def main() -> int:
         return fail("flexfec gap " + json.dumps(single.get("gaps")))
     if not any("1000 ms" in note for note in single.get("notes") or []):
         return fail("repair-window was not read: " + json.dumps(single.get("notes")))
+    if not any("lateness limit" in note for note in single.get("notes") or []):
+        return fail("repair-window is not the lateness limit: " + json.dumps(single.get("notes")))
     if "FlexFEC" not in (single_stream.get("mitigation_csv") or ""):
         return fail("mitigation_csv missing FlexFEC")
 
@@ -874,11 +954,11 @@ def main() -> int:
 
     late_blob, late_key = flex_late_capture()
     status = run_case(
-        processors, "flexfec late", late_blob, late_key, None,
+        processors, "flexfec repair-window wider", late_blob, late_key, None,
         {
-            "wire_lost": 1, "recovered_fec": 0, "recovered": 0, "residual_lost": 1, "late_recoveries": 1,
+            "wire_lost": 1, "recovered_fec": 1, "recovered": 1, "residual_lost": 0, "late_recoveries": 0,
         },
-        flags={"flexfec": True, "flexfec_decoded": True},
+        flags={"flexfec": True, "flexfec_decoded": True, "flexfec_repair_window": True},
     )
     if status:
         return status
@@ -886,7 +966,134 @@ def main() -> int:
         _stream, late_flex = report_of(process_native(stream_json, late_blob, [{"key": late_key}]), late_key)
     except RuntimeError as error:
         return fail(str(error))
-    status = flex_rows("flexfec late", late_flex, {13: {"technique": "FlexFEC", "basis": "loss", "late": True, "delay_s": 0.340}})
+    # repair-window is 1000 ms, so a 340 ms repair is in time. The playout window is 200 ms.
+    status = flex_rows("flexfec repair-window wider", late_flex, {13: {"technique": "FlexFEC", "basis": "loss", "late": False, "delay_s": 0.340}})
+    if status:
+        return status
+    if not any("lateness limit" in note for note in late_flex.get("notes") or []):
+        return fail("wider repair-window note: " + json.dumps(late_flex.get("notes")))
+
+    absent_blob, absent_key = flex_timed_capture(5032, 110, 111, 0.400, None)
+    status = run_case(
+        processors, "flexfec repair-window absent", absent_blob, absent_key, None,
+        {
+            "wire_lost": 1, "recovered_fec": 0, "recovered": 0, "residual_lost": 1, "late_recoveries": 1,
+        },
+        flags={"flexfec": True, "flexfec_decoded": True, "flexfec_repair_window": False},
+    )
+    if status:
+        return status
+    try:
+        _stream, absent = report_of(process_native(stream_json, absent_blob, [{"key": absent_key}]), absent_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("flexfec repair-window absent", absent, {13: {"technique": "FlexFEC", "basis": "loss", "late": True, "delay_s": 0.340}})
+    if status:
+        return status
+    if any("repair-window is" in note for note in absent.get("notes") or []):
+        return fail("absent repair-window was quoted: " + json.dumps(absent.get("notes")))
+    if not any("no repair-window" in note for note in absent.get("notes") or []):
+        return fail("absent repair-window note: " + json.dumps(absent.get("notes")))
+
+    tight_blob, tight_key = flex_timed_capture(5034, 112, 113, 0.160, 50000)
+    status = run_case(
+        processors, "flexfec repair-window tighter", tight_blob, tight_key, None,
+        {
+            "wire_lost": 1, "recovered_fec": 0, "recovered": 0, "residual_lost": 1, "late_recoveries": 1,
+        },
+        flags={"flexfec": True, "flexfec_decoded": True, "flexfec_repair_window": True},
+    )
+    if status:
+        return status
+    try:
+        _stream, tight = report_of(process_native(stream_json, tight_blob, [{"key": tight_key}]), tight_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    # 100 ms delay is inside the 200 ms playout window and outside the 50 ms repair-window.
+    status = flex_rows("flexfec repair-window tighter", tight, {13: {"technique": "FlexFEC", "basis": "loss", "late": True, "delay_s": 0.100}})
+    if status:
+        return status
+    if not any("repair-window is 50 ms" in note for note in tight.get("notes") or []):
+        return fail("tight repair-window note: " + json.dumps(tight.get("notes")))
+
+    overlap_blob, overlap_key = ulpfec_overlap_capture()
+    status = run_case(
+        processors, "ulpfec two pass", overlap_blob, overlap_key, None,
+        {
+            "wire_lost": 2, "recovered_fec": 2, "recovered": 2, "residual_lost": 0,
+            "late_recoveries": 0, "recovered_rtx": 0, "recovered_red": 0, "media_packets": 3,
+        },
+        flags={"ulpfec": True, "flexfec": False, "opus_inband_fec": False},
+    )
+    if status:
+        return status
+    try:
+        _stream, overlap = report_of(process_native(stream_json, overlap_blob, [{"key": overlap_key}]), overlap_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("ulpfec two pass", overlap, {
+        12: {"technique": "fec", "basis": "loss", "late": False, "delay_s": 0.030},
+        13: {"technique": "fec", "basis": "loss", "late": False, "delay_s": 0.030},
+    })
+    if status:
+        return status
+    if not near(overlap["recoveries"][0].get("t"), 0.110) or not near(overlap["recoveries"][1].get("t"), 0.110):
+        return fail("ulpfec second pass time " + json.dumps(overlap.get("recoveries")))
+    if not any("tried again" in note for note in overlap.get("notes") or []):
+        return fail("ulpfec note: " + json.dumps(overlap.get("notes")))
+
+    lbrr_rows = [
+        (1, 0, 0.000, "none"),
+        (2, 960, 0.020, "none"),
+        (4, 2880, 0.100, "lbrr"),
+        (5, 3840, 0.120, "none"),
+        (7, 5760, 0.160, "vad"),
+        (9, 7680, 0.200, "celt"),
+    ]
+    lbrr_blob, lbrr_key = opus_lbrr_capture(5040, 0x51, lbrr_rows, (0.030, 3))
+    status = run_case(
+        processors, "opus lbrr in time", lbrr_blob, lbrr_key, None,
+        {
+            "wire_lost": 3, "recovered_lbrr": 1, "recovered": 1, "recovered_fec": 0,
+            "recovered_red": 0, "residual_lost": 2, "late_recoveries": 0, "media_packets": 6,
+        },
+        flags={"opus_inband_fec": True, "opus_inband_fec_counted": True, "nack": True, "ulpfec": False, "flexfec": False},
+    )
+    if status:
+        return status
+    try:
+        lbrr_stream, lbrr = report_of(process_native(stream_json, lbrr_blob, [{"key": lbrr_key}]), lbrr_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("opus lbrr in time", lbrr, {3: {"technique": "LBRR", "basis": "nack", "late": False, "delay_s": 0.070}})
+    if status:
+        return status
+    if not any("low-bitrate" in note for note in lbrr.get("notes") or []):
+        return fail("lbrr note: " + json.dumps(lbrr.get("notes")))
+    if "LBRR" not in (lbrr_stream.get("mitigation_csv") or ""):
+        return fail("mitigation_csv missing LBRR")
+
+    late_rows = [
+        (1, 0, 0.000, "none"),
+        (2, 960, 0.020, "none"),
+        (4, 2880, 0.400, "lbrr"),
+    ]
+    late_lbrr_blob, late_lbrr_key = opus_lbrr_capture(5042, 0x52, late_rows, (0.040, 3))
+    status = run_case(
+        processors, "opus lbrr late", late_lbrr_blob, late_lbrr_key, None,
+        {
+            "wire_lost": 1, "recovered_lbrr": 0, "recovered": 0, "recovered_fec": 0,
+            "residual_lost": 1, "late_recoveries": 1, "media_packets": 3,
+        },
+        flags={"opus_inband_fec": True, "opus_inband_fec_counted": True, "nack": True},
+    )
+    if status:
+        return status
+    try:
+        _stream, late_lbrr = report_of(process_native(stream_json, late_lbrr_blob, [{"key": late_lbrr_key}]), late_lbrr_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("opus lbrr late", late_lbrr, {3: {"technique": "LBRR", "basis": "nack", "late": True, "delay_s": 0.360}})
     if status:
         return status
 

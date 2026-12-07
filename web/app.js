@@ -198,7 +198,7 @@ function renderResults(documentResult) {
       if (mitigation.red) techniques.push("RED");
       if (mitigation.ulpfec) techniques.push("ULPFEC");
       if (mitigation.flexfec) techniques.push(mitigation.flexfec_decoded ? "FlexFEC" : "FlexFEC (detected only)");
-      if (mitigation.opus_inband_fec) techniques.push("Opus in-band FEC (not counted)");
+      if (mitigation.opus_inband_fec) techniques.push("Opus in-band FEC");
       addStat(list, "Loss mitigation", techniques.length ? techniques.join(", ") : "none");
       addStat(list, "Wire loss", String(mitigation.wire_lost));
       addStat(list, "NACKs sent", String(mitigation.nack_requests) + " sequences in " + String(mitigation.nack_packets) + " RTCP packets");
@@ -206,6 +206,10 @@ function renderResults(documentResult) {
       addStat(list, "Recovered by RTX", String(mitigation.recovered_rtx));
       addStat(list, "Recovered by RED", String(mitigation.recovered_red));
       addStat(list, "Recovered by FEC", String(mitigation.recovered_fec));
+      addStat(list, "Recovered by LBRR", String(mitigation.recovered_lbrr || 0));
+      if (mitigation.flexfec_repair_window) {
+        addStat(list, "FlexFEC repair window", String(Math.round(Number(mitigation.flexfec_repair_window_s) * 1000)) + " ms");
+      }
       addStat(list, "Late recoveries", String(mitigation.late_recoveries));
       addStat(list, "Residual loss", String(mitigation.residual_lost));
     }

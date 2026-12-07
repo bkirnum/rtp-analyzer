@@ -3,6 +3,7 @@
 #include "Options.h"
 #include "Packet.h"
 #include "detect.hpp"
+#include "opus_toc.hpp"
 #include "pcap_file.hpp"
 
 #include <algorithm>
@@ -686,6 +687,112 @@ bool infer_timestamp(const std::map<int64_t, uint32_t>& stamps, int64_t seq, uin
   return true;
 }
 
+// RFC 6716 section 3.2. The first byte below 252 is the length. 252..255
+// consume a second byte: length = 4 * second + first.
+bool opus_parse_size(const uint8_t* data, size_t size, int& length, size_t& consumed) {
+  if (data == nullptr || size < 1) return false;
+  if (data[0] < 252) {
+    length = data[0];
+    consumed = 1;
+    return true;
+  }
+  if (size < 2) return false;
+  length = 4 * static_cast<int>(data[1]) + static_cast<int>(data[0]);
+  consumed = 2;
+  return length >= 0;
+}
+
+// First Opus frame in a normal (not self-delimited) packet. False when the
+// framing does not parse, so a non-Opus payload is not treated as LBRR.
+bool opus_first_frame(const uint8_t* data, size_t size, const uint8_t*& frame, size_t& frame_size) {
+  frame = nullptr;
+  frame_size = 0;
+  if (data == nullptr || size < 2) return false;
+  const int code = data[0] & 0x03;
+  if (code == 0) {
+    frame = data + 1;
+    frame_size = size - 1;
+    return frame_size > 0;
+  }
+  if (code == 1) {
+    if (((size - 1) & 1u) != 0) return false;
+    frame = data + 1;
+    frame_size = (size - 1) / 2;
+    return frame_size > 0;
+  }
+  if (code == 2) {
+    int length = 0;
+    size_t consumed = 0;
+    if (!opus_parse_size(data + 1, size - 1, length, consumed)) return false;
+    if (consumed + 1 + static_cast<size_t>(length) > size) return false;
+    frame = data + 1 + consumed;
+    frame_size = static_cast<size_t>(length);
+    return frame_size > 0;
+  }
+  const uint8_t ch = data[1];
+  const int count = ch & 0x3F;
+  if (count <= 0 || count > 48) return false;
+  size_t offset = 2;
+  int pad = 0;
+  if (ch & 0x40) {
+    while (true) {
+      if (offset >= size) return false;
+      const int piece = data[offset++];
+      pad += piece;
+      if (piece != 255) break;
+    }
+  }
+  if (pad < 0 || offset + static_cast<size_t>(pad) > size) return false;
+  const size_t end = size - static_cast<size_t>(pad);
+  if (offset > end) return false;
+  const bool vbr = (ch & 0x80) != 0;
+  if (!vbr) {
+    const size_t body = end - offset;
+    if (body % static_cast<size_t>(count) != 0) return false;
+    frame = data + offset;
+    frame_size = body / static_cast<size_t>(count);
+    return frame_size > 0;
+  }
+  if (count == 1) {
+    frame = data + offset;
+    frame_size = end - offset;
+    return frame_size > 0;
+  }
+  int length = 0;
+  size_t consumed = 0;
+  if (!opus_parse_size(data + offset, end - offset, length, consumed)) return false;
+  if (offset + consumed + static_cast<size_t>(length) > end) return false;
+  frame = data + offset + consumed;
+  frame_size = static_cast<size_t>(length);
+  return frame_size > 0;
+}
+
+// LBRR is the low-bitrate copy of the previous frame. SILK writes one VAD
+// flag per SILK frame and then the LBRR flag, each with ec_dec_bit_logp(1),
+// so they occupy the high bits of the first frame byte. A 40 ms Opus frame
+// holds two 20 ms SILK frames, and 60 ms holds three. CELT-only packets have
+// no LBRR. A frame of one byte or less is ignored, matching the usual check
+// that the flag byte is followed by the rest of the SILK payload.
+bool opus_packet_has_lbrr(const uint8_t* data, size_t size) {
+  if (data == nullptr || size < 2 || (data[0] & 0x80) != 0) return false;
+  OpusToc toc;
+  parse_opus_toc(data[0], toc);
+  if (std::strcmp(toc.mode, "CELT") == 0) return false;
+  const int samples = toc.frame_duration_tenths_ms * 48 / 10;
+  const int silk_frames = samples > 960 ? samples / 960 : 1;
+  if (silk_frames < 1 || silk_frames > 3) return false;
+  const uint8_t* frame = nullptr;
+  size_t frame_size = 0;
+  if (!opus_first_frame(data, size, frame, frame_size) || frame_size <= 1) return false;
+  const uint8_t first = frame[0];
+  if ((first >> (7 - silk_frames)) & 0x1) return true;
+  if (toc.channels == 2) {
+    const int shift = 6 - 2 * silk_frames;
+    if (shift >= 0 && ((first >> shift) & 0x1)) return true;
+  }
+  return false;
+}
+
 struct Attempt {
   std::string technique;
   double time = 0;
@@ -889,7 +996,10 @@ FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const 
       attempt.basis = "loss";
       attempt.delay = when - loss_time;
     }
-    attempt.late = attempt.delay > options.playout_window_s + 1e-6;
+    const double limit = outcome.have_repair_window
+                             ? static_cast<double>(outcome.repair_window_us) / 1000000.0
+                             : options.playout_window_s;
+    attempt.late = attempt.delay > limit + 1e-6;
     attempts[ext].push_back(attempt);
   }
   return outcome;
@@ -1124,64 +1234,176 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
     }
   }
 
-  for (const FecCopy& fec : stream.fecs) {
-    int missing = 0;
-    int64_t missing_ext = 0;
-    bool blocked = false;
-    for (uint16_t raw : fec.seqs) {
-      bool lost = false;
-      for (int64_t ext : wire) {
-        if (same_raw(ext, raw)) {
-          lost = true;
-          missing++;
-          missing_ext = ext;
-          break;
-        }
+  // One FEC packet recovers a loss only when every other sequence in its mask
+  // is already known. A packet recovered here becomes known for the next pass,
+  // so overlapping masks can fill more than one hole. A direct recovery keeps
+  // the FEC packet's arrival time, which is what a single pass recorded.
+  {
+    std::map<int64_t, double> recovered_at;
+    auto locate = [&](uint16_t raw, bool& in_wire, bool& in_received, int64_t& ext) {
+      in_wire = false;
+      in_received = false;
+      ext = 0;
+      for (int64_t candidate : wire) {
+        if (!same_raw(candidate, raw)) continue;
+        in_wire = true;
+        ext = candidate;
+        return;
       }
-      if (lost) continue;
-      bool received = false;
-      for (int64_t ext : stream.received_ext) {
-        if (same_raw(ext, raw)) {
-          received = true;
-          break;
-        }
+      for (int64_t candidate : stream.received_ext) {
+        if (!same_raw(candidate, raw)) continue;
+        in_received = true;
+        ext = candidate;
+        return;
       }
-      if (!received) blocked = true;
+    };
+    for (int guard = 0; guard < 256; ++guard) {
+      std::map<int64_t, double> proposals;
+      for (const FecCopy& fec : stream.fecs) {
+        int missing = 0;
+        int64_t missing_ext = 0;
+        bool blocked = false;
+        double ready = fec.time;
+        std::set<int64_t> seen;
+        for (uint16_t raw : fec.seqs) {
+          bool in_wire = false;
+          bool in_received = false;
+          int64_t ext = 0;
+          locate(raw, in_wire, in_received, ext);
+          if (in_wire) {
+            if (!seen.insert(ext).second) continue;
+            const auto have = recovered_at.find(ext);
+            if (have != recovered_at.end()) {
+              if (have->second > ready) ready = have->second;
+              continue;
+            }
+            missing++;
+            missing_ext = ext;
+            continue;
+          }
+          if (!in_received) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked || missing != 1 || !wire.count(missing_ext)) continue;
+        const auto already = recovered_at.find(missing_ext);
+        if (already != recovered_at.end() && already->second <= ready + 1e-12) continue;
+        const auto prop = proposals.find(missing_ext);
+        if (prop == proposals.end() || ready < prop->second) proposals[missing_ext] = ready;
+      }
+      if (proposals.empty()) break;
+      bool changed = false;
+      for (const auto& prop : proposals) {
+        const auto have = recovered_at.find(prop.first);
+        if (have != recovered_at.end() && have->second <= prop.second + 1e-12) continue;
+        recovered_at[prop.first] = prop.second;
+        changed = true;
+      }
+      if (!changed) break;
     }
-    if (blocked || missing != 1 || !wire.count(missing_ext)) continue;
-    const double loss_time = observed.count(missing_ext) ? observed[missing_ext] : fec.time;
-    Attempt attempt;
-    attempt.technique = "fec";
-    attempt.time = fec.time;
-    attempt.basis = "loss";
-    double nack_time = 0;
-    bool have_nack = false;
-    for (const NackMessage& message : stream.nacks) {
-      for (uint16_t seq : message.seqs) {
-        if (same_raw(missing_ext, seq)) {
+    for (const auto& item : recovered_at) {
+      const int64_t missing_ext = item.first;
+      const double when = item.second;
+      const double loss_time = observed.count(missing_ext) ? observed.at(missing_ext) : when;
+      Attempt attempt;
+      attempt.technique = "fec";
+      attempt.time = when;
+      attempt.basis = "loss";
+      double nack_time = 0;
+      bool have_nack = false;
+      for (const NackMessage& message : stream.nacks) {
+        for (uint16_t seq : message.seqs) {
+          if (!same_raw(missing_ext, seq)) continue;
           if (!have_nack || message.time < nack_time) nack_time = message.time;
           have_nack = true;
         }
       }
+      if (have_nack) {
+        attempt.basis = "nack";
+        attempt.delay = when - nack_time;
+      } else {
+        attempt.delay = when - loss_time;
+      }
+      attempt.late = attempt.delay > options.playout_window_s + 1e-6;
+      attempts[missing_ext].push_back(attempt);
     }
-    if (have_nack) {
-      attempt.basis = "nack";
-      attempt.delay = fec.time - nack_time;
-    } else {
-      attempt.delay = fec.time - loss_time;
-    }
-    attempt.late = attempt.delay > options.playout_window_s + 1e-6;
-    attempts[missing_ext].push_back(attempt);
   }
 
   flex_outcome = apply_flexfec(stream, section, flex_repairs, presence, wire, observed, hint, attempts, options);
   report.flexfec_decoded = flex_outcome.decoded;
+  report.flexfec_repair_window = flex_outcome.have_repair_window;
+  if (flex_outcome.have_repair_window) {
+    report.flexfec_repair_window_s = static_cast<double>(flex_outcome.repair_window_us) / 1000000.0;
+  }
+
+  if (stream.opus_inband) {
+    std::map<int64_t, double> lbrr_at;
+    for (const StoredRtp* packet : stream.media) {
+      if (packet->payload.empty()) continue;
+      const uint8_t* opus = nullptr;
+      size_t opus_size = 0;
+      const PayloadDesc* desc = payload_desc(packet->pt);
+      if (desc && desc->opus) {
+        opus = packet->payload.data();
+        opus_size = packet->payload.size();
+      } else if (desc && desc->role == Role::Red) {
+        std::vector<RedBlock> blocks;
+        if (parse_red(packet->payload.data(), packet->payload.size(), blocks)) {
+          for (const RedBlock& block : blocks) {
+            if (!block.primary || block.length == 0) continue;
+            const PayloadDesc* inner = payload_desc(block.pt);
+            if (!inner || !inner->opus) continue;
+            if (block.offset + block.length > packet->payload.size()) break;
+            opus = packet->payload.data() + block.offset;
+            opus_size = block.length;
+          }
+        }
+      }
+      if (opus == nullptr || !opus_packet_has_lbrr(opus, opus_size)) continue;
+      const int64_t prev = packet->ext - 1;
+      if (!wire.count(prev)) continue;
+      const auto have = lbrr_at.find(prev);
+      if (have != lbrr_at.end() && have->second <= packet->time) continue;
+      lbrr_at[prev] = packet->time;
+    }
+    for (const auto& item : lbrr_at) {
+      const int64_t ext = item.first;
+      const double when = item.second;
+      const double loss_time = observed.count(ext) ? observed.at(ext) : when;
+      Attempt attempt;
+      attempt.technique = "LBRR";
+      attempt.time = when;
+      attempt.basis = "loss";
+      double nack_time = 0;
+      bool have_nack = false;
+      for (const NackMessage& message : stream.nacks) {
+        for (uint16_t seq : message.seqs) {
+          if (!same_raw(ext, seq)) continue;
+          if (!have_nack || message.time < nack_time) nack_time = message.time;
+          have_nack = true;
+        }
+      }
+      if (have_nack) {
+        attempt.basis = "nack";
+        attempt.delay = when - nack_time;
+      } else {
+        attempt.delay = when - loss_time;
+      }
+      attempt.late = attempt.delay > options.playout_window_s + 1e-6;
+      attempts[ext].push_back(attempt);
+      report.opus_inband_fec_counted = true;
+    }
+  }
 
   std::map<int64_t, Attempt> credited;
   for (auto& item : attempts) {
     std::sort(item.second.begin(), item.second.end(), [](const Attempt& left, const Attempt& right) {
       if (left.late != right.late) return !left.late;
-      return left.time < right.time;
+      if (left.time != right.time) return left.time < right.time;
+      const int left_rank = left.technique == "LBRR" ? 1 : 0;
+      const int right_rank = right.technique == "LBRR" ? 1 : 0;
+      return left_rank < right_rank;
     });
     const Attempt* chosen = nullptr;
     for (const Attempt& attempt : item.second) {
@@ -1221,6 +1443,7 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
         if (loss.technique == "rtx") report.recovered_rtx++;
         else if (loss.technique == "red") report.recovered_red++;
         else if (loss.technique == "fec" || loss.technique == "FlexFEC") report.recovered_fec++;
+        else if (loss.technique == "LBRR") report.recovered_lbrr++;
       } else {
         report.late_recoveries++;
       }
@@ -1297,7 +1520,9 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
         "FlexFEC counts a lost media packet when one repair packet protects it and exactly one protected packet is still missing. After that recovery, the masks are tried again, so row and column repair can fill more than one loss. The Technique value is FlexFEC. A mask that still has two or more holes recovers none of them.";
     if (flex_outcome.have_repair_window) {
       note += " SDP repair-window is " + std::to_string(flex_outcome.repair_window_us / 1000) +
-              " ms and is not the lateness limit.";
+              " ms and is the FlexFEC lateness limit.";
+    } else {
+      note += " SDP has no repair-window, so FlexFEC lateness uses the playout window.";
     }
     report.notes.push_back(note);
   } else if (report.flexfec) {
@@ -1306,16 +1531,20 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
   }
   if (report.opus_inband_fec) {
     report.notes.push_back(
-        "Opus in-band FEC is signaled by useinbandfec=1. The LBRR flag sits inside the SILK frame, not in the TOC byte, so packets recovered by Opus in-band FEC are not counted.");
+        "Opus in-band FEC is signaled by useinbandfec=1. A lost packet is recovered by LBRR when the next sequence arrives in time and the first byte of its first SILK frame has the LBRR flag set. That flag sits after the VAD flags inside the SILK frame, not in the TOC byte. LBRR is a low-bitrate copy of the previous frame, counted separately from full-fidelity FEC. The Technique value is LBRR.");
   }
   if (report.ulpfec) {
     report.notes.push_back(
-        "ULPFEC counts a lost media packet when one FEC packet's mask covers it and every other sequence in that mask was received. Several FEC packets are not solved as a group.");
+        "ULPFEC counts a lost media packet when one FEC packet's mask covers it and every other sequence in that mask was received or already recovered by another ULPFEC packet. The masks are tried again until no further packet can be recovered. A mask that still has two or more holes recovers none of them. The Technique value is fec.");
   }
   if (report.nack || report.rtx || report.red || report.ulpfec || report.flexfec || report.opus_inband_fec || report.wire_lost) {
-    report.notes.push_back(
+    std::string late_note =
         "A recovery is late when it arrives more than " + window.str() +
-        " ms after the NACK that named the sequence, or after the media packet that revealed the loss when no NACK named it. The window is an approximation of playout for audio and video, not a measured jitter buffer.");
+        " ms after the NACK that named the sequence, or after the media packet that revealed the loss when no NACK named it. The window is an approximation of playout for audio and video, not a measured jitter buffer.";
+    if (report.flexfec) {
+      late_note += " FlexFEC uses the SDP repair-window instead of this window when the session provides one.";
+    }
+    report.notes.push_back(late_note);
   }
 
   std::ostringstream csv;
@@ -1527,6 +1756,8 @@ std::string mitigation_report_json(const MitigationReport& report) {
   out << ",\"ulpfec\":" << (report.ulpfec ? "true" : "false");
   out << ",\"flexfec\":" << (report.flexfec ? "true" : "false");
   out << ",\"flexfec_decoded\":" << (report.flexfec_decoded ? "true" : "false");
+  out << ",\"flexfec_repair_window\":" << (report.flexfec_repair_window ? "true" : "false");
+  out << ",\"flexfec_repair_window_s\":" << format_fixed(report.flexfec_repair_window_s);
   out << ",\"opus_inband_fec\":" << (report.opus_inband_fec ? "true" : "false");
   out << ",\"opus_inband_fec_counted\":" << (report.opus_inband_fec_counted ? "true" : "false");
   out << ",\"media_packets\":" << report.media_packets;
@@ -1537,6 +1768,7 @@ std::string mitigation_report_json(const MitigationReport& report) {
   out << ",\"recovered_rtx\":" << report.recovered_rtx;
   out << ",\"recovered_red\":" << report.recovered_red;
   out << ",\"recovered_fec\":" << report.recovered_fec;
+  out << ",\"recovered_lbrr\":" << report.recovered_lbrr;
   out << ",\"recovered\":" << report.recovered;
   out << ",\"late_recoveries\":" << report.late_recoveries;
   out << ",\"residual_lost\":" << report.residual_lost;
