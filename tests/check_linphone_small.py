@@ -1,52 +1,72 @@
 #!/usr/bin/env python3
-"""Run rtp_detect on the Linphone lab capture and check the candidate list."""
+"""Run rtp_detect on the synthetic call and check the candidate list.
 
+The capture is tests/data/synthetic_call.pcap, built by
+tests/data/make_synthetic_call.py. Addresses are RFC 5737 documentation ranges.
+"""
+
+import importlib.util
 import json
 import subprocess
 import sys
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+GENERATOR = ROOT / "tests" / "data" / "make_synthetic_call.py"
+
+
+def load_generator():
+    spec = importlib.util.spec_from_file_location("make_synthetic_call", GENERATOR)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+GEN = load_generator()
 
 EXPECTED = [
     {
-        "key": "udp|203.0.113.10:49154|203.0.113.8:7078|0x6036f9da",
-        "src_ip": "203.0.113.10",
-        "src_port": 49154,
-        "dst_ip": "203.0.113.8",
-        "dst_port": 7078,
-        "ssrc": "0x6036f9da",
-        "packet_count": 95,
+        "key": GEN.AUDIO_ALICE_TO_BOB,
+        "src_ip": GEN.ALICE,
+        "src_port": GEN.AUDIO_ALICE,
+        "dst_ip": GEN.BOB,
+        "dst_port": GEN.AUDIO_BOB,
+        "ssrc": "0x%08x" % GEN.SSRC_AUDIO_ALICE,
+        "packet_count": GEN.AUDIO_PACKETS,
         "codec": "PCMU/8000",
         "pt": 0,
     },
     {
-        "key": "udp|203.0.113.8:7078|203.0.113.10:49154|0x000040c3",
-        "src_ip": "203.0.113.8",
-        "src_port": 7078,
-        "dst_ip": "203.0.113.10",
-        "dst_port": 49154,
-        "ssrc": "0x000040c3",
-        "packet_count": 96,
+        "key": GEN.AUDIO_BOB_TO_ALICE,
+        "src_ip": GEN.BOB,
+        "src_port": GEN.AUDIO_BOB,
+        "dst_ip": GEN.ALICE,
+        "dst_port": GEN.AUDIO_ALICE,
+        "ssrc": "0x%08x" % GEN.SSRC_AUDIO_BOB,
+        "packet_count": GEN.AUDIO_PACKETS,
         "codec": "PCMU/8000",
         "pt": 0,
     },
     {
-        "key": "udp|203.0.113.10:57346|203.0.113.8:9078|0xfebe88f3",
-        "src_ip": "203.0.113.10",
-        "src_port": 57346,
-        "dst_ip": "203.0.113.8",
-        "dst_port": 9078,
-        "ssrc": "0xfebe88f3",
-        "packet_count": 89,
+        "key": GEN.VIDEO_ALICE_TO_BOB,
+        "src_ip": GEN.ALICE,
+        "src_port": GEN.VIDEO_ALICE,
+        "dst_ip": GEN.BOB,
+        "dst_port": GEN.VIDEO_BOB,
+        "ssrc": "0x%08x" % GEN.SSRC_VIDEO_ALICE,
+        "packet_count": GEN.VIDEO_PACKETS,
         "codec": "H264/90000",
         "pt": 102,
     },
     {
-        "key": "udp|203.0.113.8:9078|203.0.113.10:57346|0x00000222",
-        "src_ip": "203.0.113.8",
-        "src_port": 9078,
-        "dst_ip": "203.0.113.10",
-        "dst_port": 57346,
-        "ssrc": "0x00000222",
-        "packet_count": 111,
+        "key": GEN.VIDEO_BOB_TO_ALICE,
+        "src_ip": GEN.BOB,
+        "src_port": GEN.VIDEO_BOB,
+        "dst_ip": GEN.ALICE,
+        "dst_port": GEN.VIDEO_ALICE,
+        "ssrc": "0x%08x" % GEN.SSRC_VIDEO_BOB,
+        "packet_count": GEN.VIDEO_PACKETS,
         "codec": "H264/90000",
         "pt": 102,
     },
@@ -55,9 +75,13 @@ EXPECTED = [
 
 def main() -> int:
     if len(sys.argv) != 3:
-        print("usage: check_linphone_small.py <rtp_detect> <linphone_small.pcap>", file=sys.stderr)
+        print("usage: check_linphone_small.py <rtp_detect> <synthetic_call.pcap>", file=sys.stderr)
         return 2
     tool, capture = sys.argv[1:]
+    committed = Path(capture).read_bytes()
+    if committed != GEN.build_pcap():
+        print("synthetic_call.pcap does not match make_synthetic_call.py", file=sys.stderr)
+        return 1
     table = subprocess.run([tool, capture], check=False, capture_output=True, text=True)
     if table.returncode != 0:
         print(table.stderr, file=sys.stderr)
@@ -75,9 +99,9 @@ def main() -> int:
         print(doc["error"], file=sys.stderr)
         return 1
     counts = {
-        "packets_read": 776,
+        "packets_read": 2 + 3 + 2 * GEN.AUDIO_PACKETS + 2 * GEN.VIDEO_PACKETS,
         "sip_packets": 2,
-        "rtp_packets": 391,
+        "rtp_packets": 2 * GEN.AUDIO_PACKETS + 2 * GEN.VIDEO_PACKETS,
         "rtcp_packets": 3,
         "stun_packets": 0,
         "dtls_packets": 0,
@@ -112,7 +136,7 @@ def main() -> int:
         if row["packets_lost_estimate"] != 0:
             print("unexpected loss", expected["key"], row["packets_lost_estimate"], file=sys.stderr)
             return 1
-    print("linphone_small ok")
+    print("synthetic call ok")
     return 0
 
 

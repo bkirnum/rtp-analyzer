@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Process selected streams from the Linphone capture and a synthetic PCMU pcap."""
+"""Process selected streams from the synthetic call and a tiny PCMU pcap."""
 
 import json
 import socket
@@ -11,10 +11,11 @@ from pathlib import Path
 
 
 PCMU_KEYS = [
-    "udp|203.0.113.10:49154|203.0.113.8:7078|0x6036f9da",
-    "udp|203.0.113.8:7078|203.0.113.10:49154|0x000040c3",
+    "udp|192.0.2.10:18000|198.51.100.20:18002|0x01020304",
+    "udp|198.51.100.20:18002|192.0.2.10:18000|0x05060708",
 ]
-VIDEO_PORTS = ("57346", "9078")
+AUDIO_PORTS = ("18000", "18002")
+VIDEO_PORTS = ("19000", "19002")
 
 
 def run(tool, args):
@@ -74,21 +75,21 @@ def fail(message):
 
 def main() -> int:
     if len(sys.argv) != 3:
-        print("usage: check_process.py <rtp_process> <linphone_small.pcap>", file=sys.stderr)
+        print("usage: check_process.py <rtp_process> <synthetic_call.pcap>", file=sys.stderr)
         return 2
     tool = sys.argv[1]
-    linphone = Path(sys.argv[2])
+    capture = Path(sys.argv[2])
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         selection = write_json(root, "pcmu.json", [{"key": key} for key in PCMU_KEYS])
         out = root / "linphone-out"
-        result = run(tool, ["--select", str(selection), str(linphone), "-o", str(out)])
+        result = run(tool, ["--select", str(selection), str(capture), "-o", str(out)])
         if result.returncode != 0:
             return fail(result.stderr)
         files = sorted(p.name for p in out.iterdir())
         joined = "\n".join(files)
-        for port in ("49154", "7078"):
+        for port in AUDIO_PORTS:
             if port not in joined:
                 return fail("missing port " + port + " in " + joined)
         for port in VIDEO_PORTS:
@@ -109,7 +110,7 @@ def main() -> int:
                 return fail(medium.name + " is empty")
 
         unknown = write_json(root, "unknown.json", [{"key": "udp|1.2.3.4:1|5.6.7.8:2|0x00000001", "codec": "PCMU/8000"}])
-        bad = run(tool, ["--select", str(unknown), str(linphone), "-o", str(root / "bad-unknown")])
+        bad = run(tool, ["--select", str(unknown), str(capture), "-o", str(root / "bad-unknown")])
         if bad.returncode == 0 or "unknown stream key" not in bad.stderr:
             return fail("unknown key did not fail: " + bad.stderr + bad.stdout)
 
@@ -133,8 +134,8 @@ def main() -> int:
             return fail("override produced no csv: " + " ".join(synth_files))
         if not any("PCMU" in name for name in synth_files):
             return fail("override did not use PCMU: " + " ".join(synth_files))
-        if any("9078" in name or "57346" in name for name in synth_files):
-            return fail("synthetic output has linphone video ports")
+        if any(port in name for name in synth_files for port in VIDEO_PORTS):
+            return fail("tiny synthetic output has the call's video ports")
 
     print("process selected ok")
     return 0

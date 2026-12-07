@@ -122,10 +122,10 @@ add_test(
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_rtpmap_clock.py"
 )
 add_test(
-  NAME linphone_small
+  NAME synthetic_call
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_linphone_small.py"
           "$<TARGET_FILE:rtp_detect>"
-          "${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/linphone_small.pcap"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/synthetic_call.pcap"
 )
 add_test(
   NAME synthetic_rtp
@@ -141,7 +141,7 @@ add_test(
   NAME process_selected
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_process.py"
           "$<TARGET_FILE:rtp_process>"
-          "${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/linphone_small.pcap"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/synthetic_call.pcap"
 )
 add_test(
   NAME process_robust

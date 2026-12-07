@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""WASM processing of the Linphone PCMU streams matches native rtp_process."""
+"""WASM processing of the synthetic call's PCMU streams matches native rtp_process."""
 
 import base64
 import json
@@ -10,8 +10,8 @@ from pathlib import Path
 
 
 PCMU_KEYS = [
-    "udp|203.0.113.10:49154|203.0.113.8:7078|0x6036f9da",
-    "udp|203.0.113.8:7078|203.0.113.10:49154|0x000040c3",
+    "udp|192.0.2.10:18000|198.51.100.20:18002|0x01020304",
+    "udp|198.51.100.20:18002|192.0.2.10:18000|0x05060708",
 ]
 
 
@@ -22,7 +22,7 @@ def fail(message):
 
 def main() -> int:
     if len(sys.argv) != 4:
-        print("usage: check_wasm_process.py <rtp_process> <rtp_detect.js> <linphone_small.pcap>", file=sys.stderr)
+        print("usage: check_wasm_process.py <rtp_process> <rtp_detect.js> <synthetic_call.pcap>", file=sys.stderr)
         return 2
     tool, wasm_js, capture = sys.argv[1:]
     with tempfile.TemporaryDirectory() as tmp:
@@ -79,7 +79,7 @@ def main() -> int:
                 return fail("wav samples differ from native pcm: " + pcm.name)
             if not item["payload_base64"]:
                 return fail("missing raw payload for " + pcm.name)
-        video_key = "udp|203.0.113.8:9078|203.0.113.10:57346|0x00000222"
+        video_key = "udp|192.0.2.10:19000|198.51.100.20:19002|0x11111111"
         video_select = root / "h264.json"
         video_select.write_text(json.dumps({"streams": [{"key": video_key}]}))
         video = subprocess.run(

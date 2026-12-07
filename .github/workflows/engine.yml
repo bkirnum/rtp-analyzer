@@ -29,10 +29,10 @@ jobs:
         run: |
           python3 tests/check_static_payload_table.py
           python3 tests/check_rtpmap_clock.py
-          python3 tests/check_linphone_small.py build/rtp_detect tests/data/linphone_small.pcap
+          python3 tests/check_linphone_small.py build/rtp_detect tests/data/synthetic_call.pcap
           python3 tests/check_synthetic_rtp.py build/rtp_detect
           python3 tests/check_sdp_parse.py build/rtp_detect
-          python3 tests/check_process.py build/rtp_process tests/data/linphone_small.pcap
+          python3 tests/check_process.py build/rtp_process tests/data/synthetic_call.pcap
           python3 tests/check_process_robust.py build/rtp_process
           python3 tests/check_opus_stereo.py build/rtp_process build/stream_json
           python3 tests/check_opus_csv.py build/rtp_process
@@ -72,9 +72,9 @@ jobs:
       - name: SDP parse
         run: python3 tests/check_sdp_parse.py build/rtp_detect
       - name: WASM detect matches native
-        run: python3 tests/check_wasm_detect.py build/rtp_detect web/rtp_detect.js tests/data/linphone_small.pcap
+        run: python3 tests/check_wasm_detect.py build/rtp_detect web/rtp_detect.js tests/data/synthetic_call.pcap
       - name: WASM process CSV and PCMU WAV match native
-        run: python3 tests/check_wasm_process.py build/rtp_process web/rtp_detect.js tests/data/linphone_small.pcap
+        run: python3 tests/check_wasm_process.py build/rtp_process web/rtp_detect.js tests/data/synthetic_call.pcap
       - name: WASM Opus decode
         run: python3 tests/check_wasm_opus.py web/rtp_detect.js
       - name: Opus TOC columns match native

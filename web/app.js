@@ -335,8 +335,8 @@ document.querySelector("#file").addEventListener("change", (event) => {
 });
 
 document.querySelector("#sample").addEventListener("click", () => {
-  setStatus("Loading the Linphone sample…");
-  fetch("../tests/data/linphone_small.pcap")
+  setStatus("Loading the synthetic sample…");
+  fetch("../tests/data/synthetic_call.pcap")
     .then((response) => {
       if (!response.ok) throw new Error("sample capture was not found next to this page");
       return response.arrayBuffer();
