@@ -1,57 +1,85 @@
 # RTP Analyzer
 
-Post-processes Wireshark and other pcap captures. It finds RTP streams, splits them, and writes a CSV per stream from capture timestamps and RTP header fields (used mainly for jitter) plus a media file when the payload is not encrypted.
+RTP Analyzer is an interactive RTP stream analyzer. The browser page is a WebAssembly build of a C++ engine: open a packet capture, and the page finds the RTP streams, charts them, and shows how loss was mitigated.
 
-## Why use RTP Analyzer
+It detects congestion and loss bursts, and it measures how NACK, RTX, RED, ULPFEC, and FlexFEC reduce residual loss. Audio that is not encrypted can be decoded and played. Video streams get the same stats and charts.
 
-Use it to analyze and debug network problems that degrade media quality in WebRTC and SIP/VoIP calls.
+![RTP Analyzer in the browser, loaded with a synthetic capture. The page shows a PCMU stream, NACK and RTX recovery, and charts with a congestion event and a loss burst.](docs/images/analyzer.png)
 
-Choppy, robotic, or dropped audio and video often come from packet loss, jitter, reordering, duplicates, or clock drift. Take a Wireshark or tcpdump capture. The tool finds the RTP streams, reading codecs from SIP/SDP when the capture has it. Well-known payload types such as PCMU are recognized without SDP, and you can assign a codec to any stream SDP did not name. Keep the streams that are the call, and leave the rest out.
+The capture in that screenshot is synthetic. The addresses are the documentation range from RFC 5737 (`192.0.2.0/24`). It is not from a call.
 
-For each selected stream it reports packets, loss, sequence errors, duplicates, out-of-order packets, jitter (the browser summary includes an RFC 3550 estimate), clock drift, duration, and bitrate. It writes a CSV of the per-packet capture timestamps and RTP header fields for graphing. When the payload is unencrypted and the codec is supported, it also produces decoded audio you can play.
+## Privacy
 
-The packet stats and the decoded audio answer different questions. Loss, jitter, reordering, and drift describe the network. A clean timeline with bad audio points at the endpoint or the codec. Run both directions of a call as separate streams, or run the same check on a capture from before a network change and one from after.
+Detection, stats, charts, and audio decode all run locally in the browser. The capture is not uploaded.
 
-The browser page does this in WebAssembly. The capture is read locally and is not uploaded.
+## Run it locally
 
-Limits today: SRTP-encrypted media cannot be decoded. EVS and EVRC decoding is not supported yet. Video streams get stats, a CSV, and the raw payload only.
-
-Opus streams whose payload is in the clear add five columns to each per-packet CSV row, taken from that packet's TOC byte (RFC 6716 section 3.1). They sit after Average Bitrate (kbps) and before the RFC2833 columns. The values can change from packet to packet:
-
-- **Opus Coding Mode** — `SILK`, `hybrid`, or `CELT`.
-- **Opus Bandwidth** — `NB`, `MB`, `WB`, `SWB`, or `FB`.
-- **Opus Sample Rate (Hz)** — `8000`, `12000`, `16000`, `24000`, or `48000`, the effective audio bandwidth from the TOC. The RTP timestamp clock stays 48 kHz.
-- **Opus Frame Duration (ms)** — `2.5`, `5`, `10`, `20`, `40`, or `60`, the duration of one frame from the TOC configuration. A packet that carries several frames still reports that frame size.
-- **Opus Channels** — `1` or `2`, from the TOC stereo bit.
-
-A payload is in the clear when SDP did not mark the media port as SRTP. An `m=` line with `RTP/SAVP` or `RTP/SAVPF` (including `UDP/TLS/RTP/SAVPF`) is encrypted. `RTP/AVP` and `RTP/AVPF` are clear, and so is a stream with no SDP. The tool does not decrypt SRTP, so an encrypted Opus stream keeps the ordinary audio CSV and these columns are omitted. Other codecs are unchanged. The native tool and the browser module use the same columns.
-
-Every CSV column, the detect and process JSON fields (`clock_rate`, `encoding_parameters`, and the rest), and how to read each in-app chart are in [docs/csv-and-charts.md](docs/csv-and-charts.md).
-
-The tree is the July 2025 macOS app ("RTP Analyzer App") and its C++ engine. The engine sources match that drop, plus the standard headers required to compile with GCC and Apple Clang.
-
-## Layout
-
-- `engine/` — C++ core: pcap parsing, RTP/SIP packet decode, sessions, jitter buffer, WAV/IVF containers, and the codec objects. `engine/CMakeLists.txt` builds the full library (needs FFmpeg) and `rtp_detect`, a detection tool that does not.
-- `tools/rtp_detect.cpp` — CLI for the detection pass: `rtp_detect <file.pcap> [--json]`.
-- `tools/rtp_process.cpp` — CLI harness for processing a selection: `rtp_process --select selection.json capture.pcap -o outdir`.
-- `web/` — browser page that runs detection, per-stream stats, and audio decode in WebAssembly. The pcap stays on the machine.
-
-## Browser page
-
-The page is static. GitHub Pages is not set up: a private repository needs a paid plan for that. To try it locally, build the WebAssembly module once (Emscripten’s `emcc` must be on your PATH), then serve the repo root:
+Emscripten’s `emcc` has to be on your `PATH`. The first command builds a small LGPL FFmpeg (audio decoders only) once. The second builds the WebAssembly module.
 
 ```sh
-# Emscripten on PATH. Builds FFmpeg n6.1.1 (LGPL, audio decoders only) once.
 sh web/build-ffmpeg.sh
 sh web/build.sh
 python3 -m http.server 8000
 ```
 
-Open http://localhost:8000/web/ . Use **Open .pcap**, or **Load Linphone sample** when the server’s root is this repository. Tick the streams to keep and pick a codec when SDP did not supply one. **Process** runs only those streams and shows packet, loss, sequence, duplicate, out-of-order, duration, and jitter figures, plus charts of RTP time against capture time, sequence gaps, and inter-arrival jitter. Video jitter also has a per-frame view. Congestion and loss bursts are shaded on those charts, and a list above the tabs zooms to the event you click. The charts read the same per-packet columns as the CSV. [docs/csv-and-charts.md](docs/csv-and-charts.md) is the column list and the chart guide. Audio streams also play and download a WAV. G.711 WAV samples match the linear PCM `rtp_process` writes. EVS and EVRC show “decoding not supported yet”. Video stays charts, a CSV, and a raw payload. **Export selection JSON** is still the `rtp_process --select` input. Unticked rows are left out. `web/NOTICE` and `web/relink-ffmpeg.sh` cover the LGPL FFmpeg link.
-- `apps/macos/` — SwiftUI front end, Objective-C++ wrapper, unit/UI test targets, and the Xcode project. The app target synchronizes `engine/` so those sources stay in the Mac build. `detect.cpp` is excluded from that target so it is not linked with the app.
-- `docs/csv-and-charts.md` — every CSV column, the detect and process JSON fields, how to read the in-app charts, and how to register another chart.
-- `docs/portability.md` — Linux build result, Mac-only pieces, third-party libraries, leftover Dialogic/IPP comments, and how detection and processing fit together.
-- `tests/data/linphone_small.pcap` — first 776 packets of a 2012 Linphone lab capture, used by `tests/check_linphone_small.py`. Keep committed captures to one or two small files.
+Open http://localhost:8000/web/ and use **Open .pcap**.
 
-There is no license file yet.
+**Load Linphone sample** requests `../tests/data/linphone_small.pcap`, so it only works when the server’s root is this repository. That file is not part of the GitHub Pages site.
+
+The same static files are what GitHub Pages serves. [`.github/workflows/pages.yml`](.github/workflows/pages.yml) builds the WebAssembly app and deploys it with `actions/deploy-pages` on every push to `main`, and when the workflow is run by hand. Asset URLs are relative, so the project site works from the `/rtp-analyzer/` subpath. In the repository settings, set Pages → Source to **GitHub Actions**. On a private repository, GitHub Pages may require a paid plan.
+
+## Tests
+
+The native tools need CMake, a C++20 compiler, libpcap, and FFmpeg (`libavcodec`, `libavutil`, `libswresample`). On Ubuntu:
+
+```sh
+sudo apt-get install cmake pkg-config g++ ffmpeg libpcap-dev libavcodec-dev libavutil-dev libswresample-dev
+CC=gcc CXX=g++ cmake -S engine -B build
+cmake --build build --parallel
+```
+
+`rtp_detect` does not link FFmpeg. `rtp_process` does. [docs/portability.md](docs/portability.md) is the Linux and macOS build note.
+
+Then, from the repository root, the same checks as [`.github/workflows/engine.yml`](.github/workflows/engine.yml):
+
+```sh
+python3 tests/check_static_payload_table.py
+python3 tests/check_rtpmap_clock.py
+python3 tests/check_linphone_small.py build/rtp_detect tests/data/linphone_small.pcap
+python3 tests/check_synthetic_rtp.py build/rtp_detect
+python3 tests/check_sdp_parse.py build/rtp_detect
+python3 tests/check_process.py build/rtp_process tests/data/linphone_small.pcap
+python3 tests/check_process_robust.py build/rtp_process
+python3 tests/check_opus_stereo.py build/rtp_process build/stream_json
+python3 tests/check_opus_csv.py build/rtp_process
+python3 tests/check_chart_csv.py build/rtp_process
+python3 tests/check_clock_rate.py build/rtp_detect build/stream_json
+python3 tests/check_mitigation.py build/stream_json build/rtp_process
+node tests/check_charts.js
+```
+
+`node tests/check_charts.js` uses synthetic rows only. The WebAssembly job in that workflow rebuilds `web/rtp_detect.js` and checks it against the native tools, including `tests/check_chart_wasm.py` and `tests/check_mitigation.py`.
+
+## What you get
+
+For each stream you keep, the page reports packets, loss, sequence errors, duplicates, out-of-order packets, jitter (including an RFC 3550 estimate), clock drift, duration, and bitrate. Charts plot RTP time against capture time, sequence gaps, and inter-arrival jitter, and they shade congestion and loss bursts. A mitigation chart shows wire loss against what NACK, RTX, RED, ULPFEC, and FlexFEC still leave behind.
+
+SRTP payloads are not decrypted. EVS and EVRC decoding is not supported yet. Video is stats, charts, a CSV, and the raw payload.
+
+Column-by-column CSV and JSON documentation, and how to read each chart, is in [docs/csv-and-charts.md](docs/csv-and-charts.md).
+
+## Layout
+
+- `engine/` — C++ core. `engine/CMakeLists.txt` builds the library, `rtp_detect`, and `rtp_process`.
+- `tools/` — CLI entry points for detection and for processing a selection.
+- `web/` — the browser page. `web/NOTICE` and `web/build-ffmpeg.sh` cover the LGPL FFmpeg link.
+- `apps/macos/` — SwiftUI front end and the Xcode project.
+- `tests/` — native, WebAssembly, and chart checks.
+- `docs/csv-and-charts.md` — CSV columns, JSON fields, and the charts.
+- `docs/portability.md` — compilers, third-party libraries, and what is Mac-only.
+
+## License
+
+[MIT](LICENSE). Copyright 2026 Robert Kirnum.
+
+The WebAssembly build links [FFmpeg](https://ffmpeg.org/) under the LGPL. See [web/NOTICE](web/NOTICE).

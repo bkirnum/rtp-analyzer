@@ -1,0 +1,78 @@
+# Build the browser engine and publish it with GitHub Pages.
+# The project site is served at /rtp-analyzer/. Pages in web/ use relative
+# URLs, so scripts, styles, and the wasm module resolve under that subpath.
+#
+# The repository owner has to enable Pages (Settings → Pages → Source:
+# GitHub Actions) before this workflow can deploy. GitHub Pages on a private
+# repository may require a paid plan.
+
+name: Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          cd "$HOME/emsdk"
+          ./emsdk install 7.0.0
+          ./emsdk activate 7.0.0
+
+      - name: Cache the slim FFmpeg build
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.home }}/ffmpeg-wasm-prefix
+          key: ffmpeg-n6.1.1-emsdk-7.0.0-lgpl-audio-v2
+
+      - name: Build slim LGPL FFmpeg
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          sh web/build-ffmpeg.sh
+
+      - name: Build the WebAssembly app
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          sh web/build.sh web
+
+      - name: Assemble the static site
+        run: |
+          mkdir -p site
+          cp web/index.html web/style.css web/app.js web/chart.js web/charts.js \
+            web/rtp_detect.js web/rtp_detect.wasm web/NOTICE site/
+          touch site/.nojekyll
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    name: Deploy
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
