@@ -83,7 +83,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         selection = write_json(root, "pcmu.json", [{"key": key} for key in PCMU_KEYS])
-        out = root / "linphone-out"
+        out = root / "synthetic-call-out"
         result = run(tool, ["--select", str(selection), str(capture), "-o", str(out)])
         if result.returncode != 0:
             return fail(result.stderr)

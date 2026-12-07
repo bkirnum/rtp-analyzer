@@ -75,7 +75,7 @@ EXPECTED = [
 
 def main() -> int:
     if len(sys.argv) != 3:
-        print("usage: check_linphone_small.py <rtp_detect> <synthetic_call.pcap>", file=sys.stderr)
+        print("usage: check_synthetic_call.py <rtp_detect> <synthetic_call.pcap>", file=sys.stderr)
         return 2
     tool, capture = sys.argv[1:]
     committed = Path(capture).read_bytes()

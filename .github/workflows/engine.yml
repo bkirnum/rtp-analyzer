@@ -29,7 +29,8 @@ jobs:
         run: |
           python3 tests/check_static_payload_table.py
           python3 tests/check_rtpmap_clock.py
-          python3 tests/check_linphone_small.py build/rtp_detect tests/data/synthetic_call.pcap
+          python3 tests/check_fixture_names.py
+          python3 tests/check_synthetic_call.py build/rtp_detect tests/data/synthetic_call.pcap
           python3 tests/check_synthetic_rtp.py build/rtp_detect
           python3 tests/check_sdp_parse.py build/rtp_detect
           python3 tests/check_process.py build/rtp_process tests/data/synthetic_call.pcap
