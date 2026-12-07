@@ -509,6 +509,38 @@ def flex_timed_capture(port, media, repair, flex_offset, repair_window):
     return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, media)
 
 
+def ulpfec_rtx_capture(port, media, rtx_offset):
+    # Sequences 12 and 13 are lost under one mask. RTX repairs 12. The FEC
+    # packet can repair 13 only when that RTX arrives by 13's playout deadline.
+    repair = media + 1
+    sdp = [
+        "v=0",
+        "o=- 1 1 IN IP4 10.1.0.1",
+        "s=-",
+        "c=IN IP4 10.1.0.2",
+        "t=0 0",
+        "m=video %d RTP/AVPF 96 97 98" % port,
+        "a=rtpmap:96 VP8/90000",
+        "a=rtcp-fb:96 nack",
+        "a=rtpmap:97 rtx/90000",
+        "a=fmtp:97 apt=96",
+        "a=rtpmap:98 ulpfec/90000",
+        "a=ssrc-group:FID %d %d" % (media, repair),
+    ]
+    t0 = 1001.0
+    items = [(1000.0, ipv4_udp("10.1.0.1", "10.1.0.2", 5060, 5060, sip(sdp)))]
+    add_media(items, t0, port, media, [(10, 0, 0.000), (11, 3000, 0.020), (14, 12000, 0.060)])
+    items.append((t0 + 0.070, ipv4_udp("10.1.0.2", "10.1.0.1", 5003, 40000, rtcp_nack(99, media, [(12, 0x0001)]))))
+    items.append((t0 + 0.090, ipv4_udp(
+        "10.1.0.1", "10.1.0.2", 40000, port, rtp(98, 30, 15000, media, ulpfec_payload(12, [0, 1])),
+    )))
+    payload = b"\x10\x00\x00\x00"
+    items.append((t0 + rtx_offset, ipv4_udp(
+        "10.1.0.1", "10.1.0.2", 40000, port, rtp(97, 1, 480, repair, struct.pack(">H", 12) + payload),
+    )))
+    return pcap(items), key_for("10.1.0.1", 40000, "10.1.0.2", port, media)
+
+
 def ulpfec_overlap_capture():
     port, media = 5050, 0x60
     sdp = [
@@ -1041,6 +1073,56 @@ def main() -> int:
         return fail("ulpfec second pass time " + json.dumps(overlap.get("recoveries")))
     if not any("tried again" in note for note in overlap.get("notes") or []):
         return fail("ulpfec note: " + json.dumps(overlap.get("notes")))
+    if not any("playout deadline" in note for note in overlap.get("notes") or []):
+        return fail("ulpfec deadline note: " + json.dumps(overlap.get("notes")))
+
+    rtx_fec_blob, rtx_fec_key = ulpfec_rtx_capture(5064, 0x70, 0.110)
+    status = run_case(
+        processors, "ulpfec rtx in time", rtx_fec_blob, rtx_fec_key, None,
+        {
+            "wire_lost": 2, "recovered_rtx": 1, "recovered_fec": 1, "recovered": 2,
+            "residual_lost": 0, "late_recoveries": 0, "media_packets": 3,
+            "nack_packets": 1, "nack_requests": 2, "rtx_received": 1,
+        },
+        flags={"ulpfec": True, "rtx": True, "nack": True, "flexfec": False},
+    )
+    if status:
+        return status
+    try:
+        _stream, rtx_fec = report_of(process_native(stream_json, rtx_fec_blob, [{"key": rtx_fec_key}]), rtx_fec_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("ulpfec rtx in time", rtx_fec, {
+        12: {"technique": "rtx", "basis": "nack", "late": False, "delay_s": 0.040},
+        13: {"technique": "fec", "basis": "nack", "late": False, "delay_s": 0.040},
+    })
+    if status:
+        return status
+    fec_rows = [item for item in rtx_fec.get("recoveries") or [] if item.get("seq") == 13]
+    if len(fec_rows) != 1 or not near(fec_rows[0].get("t"), 0.110):
+        return fail("ulpfec waited for rtx " + json.dumps(rtx_fec.get("recoveries")))
+
+    late_rtx_blob, late_rtx_key = ulpfec_rtx_capture(5066, 0x72, 0.400)
+    status = run_case(
+        processors, "ulpfec rtx late", late_rtx_blob, late_rtx_key, None,
+        {
+            "wire_lost": 2, "recovered_rtx": 0, "recovered_fec": 0, "recovered": 0,
+            "residual_lost": 2, "late_recoveries": 1, "media_packets": 3,
+            "rtx_received": 1, "nack_requests": 2,
+        },
+        flags={"ulpfec": True, "rtx": True, "nack": True, "flexfec": False},
+    )
+    if status:
+        return status
+    try:
+        _stream, late_rtx = report_of(process_native(stream_json, late_rtx_blob, [{"key": late_rtx_key}]), late_rtx_key)
+    except RuntimeError as error:
+        return fail(str(error))
+    status = flex_rows("ulpfec rtx late", late_rtx, {
+        12: {"technique": "rtx", "basis": "nack", "late": True, "delay_s": 0.330},
+    })
+    if status:
+        return status
 
     lbrr_rows = [
         (1, 0, 0.000, "none"),
