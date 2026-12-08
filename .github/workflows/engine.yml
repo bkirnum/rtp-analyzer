@@ -39,6 +39,7 @@ jobs:
           python3 tests/check_attempt_recording.py
           python3 tests/check_synthetic_call.py build/rtp_detect "$SYNTHETIC_CALL"
           python3 tests/check_synthetic_rtp.py build/rtp_detect
+          python3 tests/check_scenarios.py build/rtp_detect
           python3 tests/check_sdp_parse.py build/rtp_detect
           python3 tests/check_process.py build/rtp_process "$SYNTHETIC_CALL"
           python3 tests/check_process_robust.py build/rtp_process
@@ -83,6 +84,8 @@ jobs:
         run: echo "SYNTHETIC_CALL=$(python3 tests/data/synthetic_call_manifest.py)" >> "$GITHUB_ENV"
       - name: WASM detect matches native
         run: python3 tests/check_wasm_detect.py build/rtp_detect web/rtp_detect.js "$SYNTHETIC_CALL"
+      - name: Scenario captures match expected detect metrics
+        run: python3 tests/check_scenarios.py build/rtp_detect web/rtp_detect.js
       - name: WASM process CSV and PCMU WAV match native
         run: python3 tests/check_wasm_process.py build/rtp_process web/rtp_detect.js "$SYNTHETIC_CALL"
       - name: WASM Opus decode

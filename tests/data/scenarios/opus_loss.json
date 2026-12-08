@@ -1,0 +1,24 @@
+{
+  "name": "opus_loss",
+  "description": "The Opus-like audio stream with two packet indexes left out, plus one RTCP sender report. The holes are fixed indexes, not an impairment model.",
+  "seed": 3,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 16,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "seq_start": 1000,
+      "drop": [4, 11],
+      "rtcp_sr": true
+    }
+  ]
+}

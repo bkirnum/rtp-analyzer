@@ -9,5 +9,36 @@
   "ports": {
     "audio": [18000, 18002],
     "video": [19000, 19002]
+  },
+  "scenarios": {
+    "pcmu_clean": {
+      "path": "pcmu-clean.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.40:18110|198.51.100.50:18112|0x01020304"
+      },
+      "ports": {
+        "audio": [18110, 18112]
+      }
+    },
+    "opus_audio": {
+      "path": "opus-audio.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.41:18120|198.51.100.51:18122|0x0a11d001"
+      },
+      "ports": {
+        "audio": [18120, 18122],
+        "rtcp": [18121, 18123]
+      }
+    },
+    "opus_loss": {
+      "path": "opus-loss.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.42:18130|198.51.100.52:18132|0x0a11d002"
+      },
+      "ports": {
+        "audio": [18130, 18132],
+        "rtcp": [18131, 18133]
+      }
+    }
   }
 }

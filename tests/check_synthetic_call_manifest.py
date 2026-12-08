@@ -2,10 +2,12 @@
 """One manifest for the synthetic call path, keys, and ports.
 
 tests/data/synthetic_call.json is the only file that may contain that path,
-those stream keys, or those ports. Tests, CI, CMake, docs, and web read it.
-A second copy is how check_process.py and the engine workflow drifted from
-the generator. Read tests/data/synthetic_call.json (or
-tests/data/synthetic_call_manifest.py) instead of pasting the values.
+those stream keys, or those ports. The same rule covers each entry under
+"scenarios": its capture file name, stream keys, and ports. Tests, CI,
+CMake, docs, and web read the manifest. A second copy is how
+check_process.py and the engine workflow drifted from the generator. Read
+tests/data/synthetic_call.json (or tests/data/synthetic_call_manifest.py)
+instead of pasting the values.
 """
 
 import json
@@ -42,18 +44,47 @@ def port_list(ports):
     return found
 
 
-def literals(data):
-    path = data.get("path")
-    keys = data.get("keys")
-    ports = port_list(data.get("ports"))
-    if not isinstance(path, str) or not path or not isinstance(keys, dict) or not keys or ports is None:
-        return None
-    if not all(isinstance(value, str) and value for value in keys.values()):
-        return None
-    banned = [("path", path), ("path", Path(path).name)]
+def take(node, prefix, banned, ports):
+    path = node.get("path")
+    keys = node.get("keys")
+    found = port_list(node.get("ports"))
+    if not isinstance(path, str) or not path or not isinstance(keys, dict) or not keys or found is None:
+        return False
+    if not all(isinstance(name, str) and name and isinstance(value, str) and value for name, value in keys.items()):
+        return False
+    label = prefix + "path"
+    banned.append((label, path))
+    banned.append((label, Path(path).name))
     for name, value in keys.items():
-        banned.append(("keys." + name, value))
-    port_res = [(port, re.compile(rf'(?:"{port}"|\'{port}\'|=\s*{port}\b|:{port}\b)')) for port in ports]
+        banned.append((prefix + "keys." + name, value))
+    ports.extend(found)
+    return True
+
+
+def literals(data):
+    if not isinstance(data, dict):
+        return None
+    banned = []
+    ports = []
+    if not take(data, "", banned, ports):
+        return None
+    scenarios = data.get("scenarios", {})
+    if scenarios is None:
+        scenarios = {}
+    if not isinstance(scenarios, dict):
+        return None
+    for name, scenario in scenarios.items():
+        if not isinstance(name, str) or not name or not isinstance(scenario, dict):
+            return None
+        if not take(scenario, "scenarios." + name + ".", banned, ports):
+            return None
+    unique = []
+    seen = set()
+    for port in ports:
+        if port not in seen:
+            seen.add(port)
+            unique.append(port)
+    port_res = [(port, re.compile(rf'(?:"{port}"|\'{port}\'|=\s*{port}\b|:{port}\b)')) for port in unique]
     return banned, port_res
 
 
@@ -71,7 +102,10 @@ def main() -> int:
         return fail("tests/data/synthetic_call.json is not valid JSON: " + str(error))
     parsed = literals(data)
     if parsed is None:
-        return fail("tests/data/synthetic_call.json must contain path, keys, and ports")
+        return fail(
+            "tests/data/synthetic_call.json must contain path, keys, and ports. "
+            "Each scenarios entry needs the same three fields."
+        )
     banned, port_res = parsed
     hits = []
     for path in root.rglob("*"):

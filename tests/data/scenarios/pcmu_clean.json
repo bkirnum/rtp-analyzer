@@ -1,0 +1,22 @@
+{
+  "name": "pcmu_clean",
+  "description": "Ten PCMU packets, 20 ms apart, sequence starting at 1000. Same shape as the tiny synthetic RTP stream. No SDP in the capture, so the payload type is the static PCMU mapping. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 1,
+  "epoch_us": 1700000000000000,
+  "sdp": false,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "PCMU",
+      "clock_rate": 8000,
+      "payload_type": 0,
+      "packets": 10,
+      "ptime_us": 20000,
+      "timestamp_step": 160,
+      "payload_bytes": 160,
+      "seq_start": 1000,
+      "rtcp_sr": false
+    }
+  ]
+}

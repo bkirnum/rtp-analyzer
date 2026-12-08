@@ -1,0 +1,23 @@
+{
+  "name": "opus_audio",
+  "description": "One Opus-like audio stream: rtpmap opus/48000/2, 20 ms packets, opaque payload, and one RTCP sender report. Real Opus frames are a later phase.",
+  "seed": 2,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 20,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "seq_start": 1000,
+      "rtcp_sr": true
+    }
+  ]
+}
