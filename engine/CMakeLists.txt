@@ -122,8 +122,12 @@ add_test(
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_rtpmap_clock.py"
 )
 add_test(
+  NAME fixture_names
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_fixture_names.py"
+)
+add_test(
   NAME synthetic_call
-  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_linphone_small.py"
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_synthetic_call.py"
           "$<TARGET_FILE:rtp_detect>"
           "${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/synthetic_call.pcap"
 )
