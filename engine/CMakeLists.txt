@@ -149,6 +149,10 @@ add_test(
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_timing_constants.py"
 )
 add_test(
+  NAME nack_loop
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_nack_loop.py"
+)
+add_test(
   NAME synthetic_call
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_synthetic_call.py"
           "$<TARGET_FILE:rtp_detect>"

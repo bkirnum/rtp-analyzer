@@ -634,6 +634,40 @@ bool same_raw(int64_t ext, uint16_t raw) {
   return static_cast<uint16_t>(ext) == raw;
 }
 
+// Earliest Generic NACK that names this extended sequence. This is the only
+// scan of stream.nacks. Callers compare with same_raw(), including RTX, whose
+// OSN is the low 16 bits of the aligned sequence.
+bool first_nack_time(const StreamAcc& stream, int64_t ext, double& nack_time) {
+  bool have = false;
+  for (const NackMessage& message : stream.nacks) {
+    for (uint16_t seq : message.seqs) {
+      if (!same_raw(ext, seq)) continue;
+      if (!have || message.time < nack_time) nack_time = message.time;
+      have = true;
+    }
+  }
+  return have;
+}
+
+struct LossReference {
+  bool have_nack = false;
+  double nack_time = 0;
+  double time = 0;
+  const char* basis = "loss";
+};
+
+LossReference loss_reference(const StreamAcc& stream, int64_t ext, double loss_time) {
+  LossReference reference;
+  reference.have_nack = first_nack_time(stream, ext, reference.nack_time);
+  if (reference.have_nack) {
+    reference.time = reference.nack_time;
+    reference.basis = "nack";
+  } else {
+    reference.time = loss_time;
+  }
+  return reference;
+}
+
 struct Unwrapper {
   bool have = false;
   uint16_t last = 0;
@@ -813,15 +847,7 @@ struct FlexOutcome {
 bool usefulness_deadline(const StreamAcc& stream, const std::map<int64_t, double>& observed, int64_t ext, double limit,
                          double& deadline) {
   double nack_time = 0;
-  bool have_nack = false;
-  for (const NackMessage& message : stream.nacks) {
-    for (uint16_t seq : message.seqs) {
-      if (!same_raw(ext, seq)) continue;
-      if (!have_nack || message.time < nack_time) nack_time = message.time;
-      have_nack = true;
-    }
-  }
-  if (have_nack) {
+  if (first_nack_time(stream, ext, nack_time)) {
     deadline = nack_time + limit + kLatenessToleranceS;
     return true;
   }
@@ -1085,25 +1111,12 @@ FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const 
     const int64_t ext = item.first.second;
     const double when = item.second;
     const double loss_time = observed.count(ext) ? observed.at(ext) : when;
-    double nack_time = 0;
-    bool have_nack = false;
-    for (const NackMessage& message : stream.nacks) {
-      for (uint16_t seq : message.seqs) {
-        if (!same_raw(ext, seq)) continue;
-        if (!have_nack || message.time < nack_time) nack_time = message.time;
-        have_nack = true;
-      }
-    }
+    const LossReference reference = loss_reference(stream, ext, loss_time);
     Attempt attempt;
     attempt.technique = "FlexFEC";
     attempt.time = when;
-    if (have_nack) {
-      attempt.basis = "nack";
-      attempt.delay = when - nack_time;
-    } else {
-      attempt.basis = "loss";
-      attempt.delay = when - loss_time;
-    }
+    attempt.basis = reference.basis;
+    attempt.delay = when - reference.time;
     attempt.late = attempt.delay > flex_limit + kLatenessToleranceS;
     attempts[ext].push_back(attempt);
   }
@@ -1302,22 +1315,12 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
     if (!wire.count(ext)) continue;
     const auto seen = observed.find(ext);
     const double loss_time = seen == observed.end() ? copy.time : seen->second;
-    double nack_time = 0;
-    bool have_nack = false;
-    for (const NackMessage& message : stream.nacks) {
-      for (uint16_t seq : message.seqs) {
-        if (seq == copy.osn) {
-          if (!have_nack || message.time < nack_time) nack_time = message.time;
-          have_nack = true;
-        }
-      }
-    }
+    const LossReference reference = loss_reference(stream, ext, loss_time);
     Attempt attempt;
     attempt.technique = "rtx";
     attempt.time = copy.time;
-    attempt.basis = have_nack ? "nack" : "loss";
-    const double reference = have_nack ? nack_time : loss_time;
-    attempt.delay = copy.time - reference;
+    attempt.basis = reference.basis;
+    attempt.delay = copy.time - reference.time;
     attempt.late = attempt.delay > options.playout_window_s + kLatenessToleranceS;
     attempts[ext].push_back(attempt);
     report.rtx_delays_s.push_back(attempt.delay);
@@ -1447,22 +1450,9 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
       Attempt attempt;
       attempt.technique = "fec";
       attempt.time = when;
-      attempt.basis = "loss";
-      double nack_time = 0;
-      bool have_nack = false;
-      for (const NackMessage& message : stream.nacks) {
-        for (uint16_t seq : message.seqs) {
-          if (!same_raw(missing_ext, seq)) continue;
-          if (!have_nack || message.time < nack_time) nack_time = message.time;
-          have_nack = true;
-        }
-      }
-      if (have_nack) {
-        attempt.basis = "nack";
-        attempt.delay = when - nack_time;
-      } else {
-        attempt.delay = when - loss_time;
-      }
+      const LossReference reference = loss_reference(stream, missing_ext, loss_time);
+      attempt.basis = reference.basis;
+      attempt.delay = when - reference.time;
       attempt.late = attempt.delay > options.playout_window_s + kLatenessToleranceS;
       attempts[missing_ext].push_back(attempt);
     }
@@ -1512,22 +1502,9 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
       Attempt attempt;
       attempt.technique = "LBRR";
       attempt.time = when;
-      attempt.basis = "loss";
-      double nack_time = 0;
-      bool have_nack = false;
-      for (const NackMessage& message : stream.nacks) {
-        for (uint16_t seq : message.seqs) {
-          if (!same_raw(ext, seq)) continue;
-          if (!have_nack || message.time < nack_time) nack_time = message.time;
-          have_nack = true;
-        }
-      }
-      if (have_nack) {
-        attempt.basis = "nack";
-        attempt.delay = when - nack_time;
-      } else {
-        attempt.delay = when - loss_time;
-      }
+      const LossReference reference = loss_reference(stream, ext, loss_time);
+      attempt.basis = reference.basis;
+      attempt.delay = when - reference.time;
       attempt.late = attempt.delay > options.playout_window_s + kLatenessToleranceS;
       attempts[ext].push_back(attempt);
       report.opus_inband_fec_counted = true;
@@ -1559,13 +1536,7 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
     loss.seq = static_cast<int>(static_cast<uint16_t>(ext));
     loss.loss_time_s = observed.count(ext) ? normalized(observed[ext]) : 0;
     double nack_abs = 0;
-    for (const NackMessage& message : stream.nacks) {
-      for (uint16_t seq : message.seqs) {
-        if (!same_raw(ext, seq)) continue;
-        if (!loss.have_nack || message.time < nack_abs) nack_abs = message.time;
-        loss.have_nack = true;
-      }
-    }
+    loss.have_nack = first_nack_time(stream, ext, nack_abs);
     if (loss.have_nack) loss.nack_time_s = normalized(nack_abs);
     const auto found = credited.find(ext);
     if (found != credited.end()) {
