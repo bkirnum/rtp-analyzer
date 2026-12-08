@@ -141,6 +141,10 @@ add_test(
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_synthetic_call_manifest.py"
 )
 add_test(
+  NAME pcap_hygiene
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_pcap_hygiene.py"
+)
+add_test(
   NAME synthetic_call
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_synthetic_call.py"
           "$<TARGET_FILE:rtp_detect>"
