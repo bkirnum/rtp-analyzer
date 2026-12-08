@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build tests/data/synthetic_call.pcap.
+"""Build the capture named by tests/data/synthetic_call.json.
 
 A stand-in for the old lab capture: two SIP messages with SDP, two PCMU
 directions, two H.264 directions, and three RTCP receiver reports. Addresses
@@ -11,31 +11,41 @@ Regenerate the committed capture with:
     python3 tests/data/make_synthetic_call.py
 """
 
+import json
 import socket
 import struct
 from pathlib import Path
 
 
-ALICE = "192.0.2.10"
-BOB = "198.51.100.20"
-AUDIO_ALICE = 18000
-AUDIO_BOB = 18002
-VIDEO_ALICE = 19000
-VIDEO_BOB = 19002
+def parse_key(value):
+    kind, source, dest, ssrc = value.split("|")
+    if kind != "udp":
+        raise SystemExit("manifest key must be udp")
+    src_ip, src_port = source.rsplit(":", 1)
+    dst_ip, dst_port = dest.rsplit(":", 1)
+    return src_ip, int(src_port), dst_ip, int(dst_port), int(ssrc, 16)
+
+
+MANIFEST = json.loads(Path(__file__).with_name("synthetic_call.json").read_text(encoding="utf-8"))
+KEYS = MANIFEST["keys"]
+AUDIO_ALICE_TO_BOB = KEYS["audio_alice_to_bob"]
+AUDIO_BOB_TO_ALICE = KEYS["audio_bob_to_alice"]
+VIDEO_ALICE_TO_BOB = KEYS["video_alice_to_bob"]
+VIDEO_BOB_TO_ALICE = KEYS["video_bob_to_alice"]
+ALICE, AUDIO_ALICE, BOB, AUDIO_BOB, SSRC_AUDIO_ALICE = parse_key(AUDIO_ALICE_TO_BOB)
+bob_ip, bob_audio, alice_ip, alice_audio, SSRC_AUDIO_BOB = parse_key(AUDIO_BOB_TO_ALICE)
+_, VIDEO_ALICE, _, VIDEO_BOB, SSRC_VIDEO_ALICE = parse_key(VIDEO_ALICE_TO_BOB)
+_, video_bob_port, _, video_alice_port, SSRC_VIDEO_BOB = parse_key(VIDEO_BOB_TO_ALICE)
+if (bob_ip, bob_audio, alice_ip, alice_audio) != (BOB, AUDIO_BOB, ALICE, AUDIO_ALICE):
+    raise SystemExit("audio keys disagree with tests/data/synthetic_call.json")
+if (video_bob_port, video_alice_port) != (VIDEO_BOB, VIDEO_ALICE):
+    raise SystemExit("video keys disagree with tests/data/synthetic_call.json")
+if MANIFEST["ports"]["audio"] != [AUDIO_ALICE, AUDIO_BOB] or MANIFEST["ports"]["video"] != [VIDEO_ALICE, VIDEO_BOB]:
+    raise SystemExit("ports disagree with the keys in tests/data/synthetic_call.json")
 AUDIO_PACKETS = 96
 VIDEO_PACKETS = 80
 PCMU_PT = 0
 H264_PT = 102
-SSRC_AUDIO_ALICE = 0x01020304
-SSRC_AUDIO_BOB = 0x05060708
-SSRC_VIDEO_ALICE = 0x11111111
-SSRC_VIDEO_BOB = 0x22222222
-
-# Alice sends to Bob's ports. Bob sends to Alice's ports. Symmetric RTP.
-AUDIO_ALICE_TO_BOB = "udp|%s:%d|%s:%d|0x%08x" % (ALICE, AUDIO_ALICE, BOB, AUDIO_BOB, SSRC_AUDIO_ALICE)
-AUDIO_BOB_TO_ALICE = "udp|%s:%d|%s:%d|0x%08x" % (BOB, AUDIO_BOB, ALICE, AUDIO_ALICE, SSRC_AUDIO_BOB)
-VIDEO_ALICE_TO_BOB = "udp|%s:%d|%s:%d|0x%08x" % (ALICE, VIDEO_ALICE, BOB, VIDEO_BOB, SSRC_VIDEO_ALICE)
-VIDEO_BOB_TO_ALICE = "udp|%s:%d|%s:%d|0x%08x" % (BOB, VIDEO_BOB, ALICE, VIDEO_ALICE, SSRC_VIDEO_BOB)
 
 
 def pcap_packet(ts_us, frame):
@@ -141,9 +151,9 @@ def build_packets():
         )))
     # Three receiver reports, on the odd ports next to the media ports.
     reports = [
-        (start + 100_000, ALICE, 18001, BOB, 18003, SSRC_AUDIO_ALICE),
-        (start + 200_000, BOB, 18003, ALICE, 18001, SSRC_AUDIO_BOB),
-        (start + 300_000, ALICE, 19001, BOB, 19003, SSRC_VIDEO_ALICE),
+        (start + 100_000, ALICE, AUDIO_ALICE + 1, BOB, AUDIO_BOB + 1, SSRC_AUDIO_ALICE),
+        (start + 200_000, BOB, AUDIO_BOB + 1, ALICE, AUDIO_ALICE + 1, SSRC_AUDIO_BOB),
+        (start + 300_000, ALICE, VIDEO_ALICE + 1, BOB, VIDEO_BOB + 1, SSRC_VIDEO_ALICE),
     ]
     for when, src, sport, dst, dport, ssrc in reports:
         items.append((when, ipv4_udp(src, dst, sport, dport, rtcp_rr(ssrc))))
@@ -174,7 +184,7 @@ def assert_documentation_only(blob):
 def main():
     blob = build_pcap()
     assert_documentation_only(blob)
-    destination = Path(__file__).resolve().parent / "synthetic_call.pcap"
+    destination = Path(__file__).resolve().parents[2] / MANIFEST["path"]
     destination.write_bytes(blob)
     print("wrote %s (%d bytes)" % (destination, len(blob)))
 

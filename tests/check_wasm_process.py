@@ -9,9 +9,15 @@ import tempfile
 from pathlib import Path
 
 
+def load_fixture():
+    manifest = Path(__file__).resolve().parent / "data" / "synthetic_call.json"
+    return json.loads(manifest.read_text(encoding="utf-8"))
+
+
+FIXTURE = load_fixture()
 PCMU_KEYS = [
-    "udp|192.0.2.10:18000|198.51.100.20:18002|0x01020304",
-    "udp|198.51.100.20:18002|192.0.2.10:18000|0x05060708",
+    FIXTURE["keys"]["audio_alice_to_bob"],
+    FIXTURE["keys"]["audio_bob_to_alice"],
 ]
 
 
@@ -22,7 +28,7 @@ def fail(message):
 
 def main() -> int:
     if len(sys.argv) != 4:
-        print("usage: check_wasm_process.py <rtp_process> <rtp_detect.js> <synthetic_call.pcap>", file=sys.stderr)
+        print("usage: check_wasm_process.py <rtp_process> <rtp_detect.js> <capture>", file=sys.stderr)
         return 2
     tool, wasm_js, capture = sys.argv[1:]
     with tempfile.TemporaryDirectory() as tmp:
@@ -79,7 +85,7 @@ def main() -> int:
                 return fail("wav samples differ from native pcm: " + pcm.name)
             if not item["payload_base64"]:
                 return fail("missing raw payload for " + pcm.name)
-        video_key = "udp|192.0.2.10:19000|198.51.100.20:19002|0x11111111"
+        video_key = FIXTURE["keys"]["video_alice_to_bob"]
         video_select = root / "h264.json"
         video_select.write_text(json.dumps({"streams": [{"key": video_key}]}))
         video = subprocess.run(

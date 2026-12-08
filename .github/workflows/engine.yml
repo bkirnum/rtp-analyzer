@@ -25,15 +25,18 @@ jobs:
             echo "rtp_detect is linked to FFmpeg"
             exit 1
           fi
+      - name: Read the synthetic call manifest
+        run: echo "SYNTHETIC_CALL=$(python3 tests/data/synthetic_call_manifest.py)" >> "$GITHUB_ENV"
       - name: Run detection tests
         run: |
           python3 tests/check_static_payload_table.py
           python3 tests/check_rtpmap_clock.py
           python3 tests/check_fixture_names.py
-          python3 tests/check_synthetic_call.py build/rtp_detect tests/data/synthetic_call.pcap
+          python3 tests/check_synthetic_call_manifest.py
+          python3 tests/check_synthetic_call.py build/rtp_detect "$SYNTHETIC_CALL"
           python3 tests/check_synthetic_rtp.py build/rtp_detect
           python3 tests/check_sdp_parse.py build/rtp_detect
-          python3 tests/check_process.py build/rtp_process tests/data/synthetic_call.pcap
+          python3 tests/check_process.py build/rtp_process "$SYNTHETIC_CALL"
           python3 tests/check_process_robust.py build/rtp_process
           python3 tests/check_opus_stereo.py build/rtp_process build/stream_json
           python3 tests/check_opus_csv.py build/rtp_process
@@ -72,10 +75,12 @@ jobs:
           cmake -S engine -B build && cmake --build build --parallel --target rtp_detect --target rtp_process --target stream_json
       - name: SDP parse
         run: python3 tests/check_sdp_parse.py build/rtp_detect
+      - name: Read the synthetic call manifest
+        run: echo "SYNTHETIC_CALL=$(python3 tests/data/synthetic_call_manifest.py)" >> "$GITHUB_ENV"
       - name: WASM detect matches native
-        run: python3 tests/check_wasm_detect.py build/rtp_detect web/rtp_detect.js tests/data/synthetic_call.pcap
+        run: python3 tests/check_wasm_detect.py build/rtp_detect web/rtp_detect.js "$SYNTHETIC_CALL"
       - name: WASM process CSV and PCMU WAV match native
-        run: python3 tests/check_wasm_process.py build/rtp_process web/rtp_detect.js tests/data/synthetic_call.pcap
+        run: python3 tests/check_wasm_process.py build/rtp_process web/rtp_detect.js "$SYNTHETIC_CALL"
       - name: WASM Opus decode
         run: python3 tests/check_wasm_opus.py web/rtp_detect.js
       - name: Opus TOC columns match native

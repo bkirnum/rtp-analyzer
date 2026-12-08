@@ -2,7 +2,7 @@
 """Live fixture names match the synthetic call.
 
 tests/check_linphone_small.py and the linphone-out directory were leftovers
-from the capture replaced by tests/data/synthetic_call.pcap. The fix is
+from the capture this repository replaced. The fix is
 tests/check_synthetic_call.py and the temp dir synthetic-call-out.
 scripts/scrub-history.sh still names the removed path; this check does not read it.
 """

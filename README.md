@@ -24,7 +24,7 @@ python3 -m http.server 8000
 
 Open http://localhost:8000/web/ and use **Open .pcap**.
 
-**Load synthetic sample** requests `../tests/data/synthetic_call.pcap`, so it only works when the server’s root is this repository. That file is built by `tests/data/make_synthetic_call.py` from RFC 5737 addresses. It is not part of the GitHub Pages site.
+**Load synthetic sample** reads the capture path from `../tests/data/synthetic_call.json`, so it only works when the server’s root is this repository. The generator `tests/data/make_synthetic_call.py` reads that same manifest. The capture is not part of the GitHub Pages site.
 
 The same static files are what GitHub Pages serves. [`.github/workflows/pages.yml`](.github/workflows/pages.yml) builds the WebAssembly app and deploys it with `actions/deploy-pages` on every push to `main`, and when the workflow is run by hand. Asset URLs are relative, so the project site works from the `/rtp-analyzer/` subpath. In the repository settings, set Pages → Source to **GitHub Actions**. On a private repository, GitHub Pages may require a paid plan.
 
@@ -43,13 +43,15 @@ cmake --build build --parallel
 Then, from the repository root, the same checks as [`.github/workflows/engine.yml`](.github/workflows/engine.yml):
 
 ```sh
+capture=$(python3 tests/data/synthetic_call_manifest.py)
 python3 tests/check_static_payload_table.py
 python3 tests/check_rtpmap_clock.py
 python3 tests/check_fixture_names.py
-python3 tests/check_synthetic_call.py build/rtp_detect tests/data/synthetic_call.pcap
+python3 tests/check_synthetic_call_manifest.py
+python3 tests/check_synthetic_call.py build/rtp_detect "$capture"
 python3 tests/check_synthetic_rtp.py build/rtp_detect
 python3 tests/check_sdp_parse.py build/rtp_detect
-python3 tests/check_process.py build/rtp_process tests/data/synthetic_call.pcap
+python3 tests/check_process.py build/rtp_process "$capture"
 python3 tests/check_process_robust.py build/rtp_process
 python3 tests/check_opus_stereo.py build/rtp_process build/stream_json
 python3 tests/check_opus_csv.py build/rtp_process

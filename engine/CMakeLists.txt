@@ -112,6 +112,17 @@ target_link_libraries(stream_json PRIVATE
   PkgConfig::SWRESAMPLE
 )
 
+execute_process(
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/synthetic_call_manifest.py"
+  OUTPUT_VARIABLE SYNTHETIC_CALL_PATH
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  RESULT_VARIABLE SYNTHETIC_CALL_STATUS
+)
+if(NOT SYNTHETIC_CALL_STATUS EQUAL 0 OR SYNTHETIC_CALL_PATH STREQUAL "")
+  message(FATAL_ERROR "Read the capture path from tests/data/synthetic_call.json")
+endif()
+set(SYNTHETIC_CALL_PCAP "${CMAKE_CURRENT_SOURCE_DIR}/../${SYNTHETIC_CALL_PATH}")
+
 enable_testing()
 add_test(
   NAME static_payload_table
@@ -126,10 +137,14 @@ add_test(
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_fixture_names.py"
 )
 add_test(
+  NAME synthetic_call_manifest
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_synthetic_call_manifest.py"
+)
+add_test(
   NAME synthetic_call
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_synthetic_call.py"
           "$<TARGET_FILE:rtp_detect>"
-          "${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/synthetic_call.pcap"
+          "${SYNTHETIC_CALL_PCAP}"
 )
 add_test(
   NAME synthetic_rtp
@@ -145,7 +160,7 @@ add_test(
   NAME process_selected
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_process.py"
           "$<TARGET_FILE:rtp_process>"
-          "${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/synthetic_call.pcap"
+          "${SYNTHETIC_CALL_PCAP}"
 )
 add_test(
   NAME process_robust

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Run rtp_detect on the synthetic call and check the candidate list.
 
-The capture is tests/data/synthetic_call.pcap, built by
-tests/data/make_synthetic_call.py. Addresses are RFC 5737 documentation ranges.
+The capture path, keys, and ports come from tests/data/synthetic_call.json.
+tests/data/make_synthetic_call.py reads that manifest. Addresses are RFC 5737
+documentation ranges.
 """
 
 import importlib.util
@@ -75,12 +76,12 @@ EXPECTED = [
 
 def main() -> int:
     if len(sys.argv) != 3:
-        print("usage: check_synthetic_call.py <rtp_detect> <synthetic_call.pcap>", file=sys.stderr)
+        print("usage: check_synthetic_call.py <rtp_detect> <capture>", file=sys.stderr)
         return 2
     tool, capture = sys.argv[1:]
     committed = Path(capture).read_bytes()
     if committed != GEN.build_pcap():
-        print("synthetic_call.pcap does not match make_synthetic_call.py", file=sys.stderr)
+        print("committed capture does not match make_synthetic_call.py", file=sys.stderr)
         return 1
     table = subprocess.run([tool, capture], check=False, capture_output=True, text=True)
     if table.returncode != 0:

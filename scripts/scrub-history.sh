@@ -305,12 +305,13 @@ if [[ "$(git rev-parse --is-bare-repository)" != "true" ]]; then
 fi
 
 head_commit="$(git rev-parse HEAD)"
+capture_path="$(git show "$head_commit:tests/data/synthetic_call.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])')"
 if git cat-file -e "$head_commit:tests/data/linphone_small.pcap" 2>/dev/null; then
   echo "HEAD still contains tests/data/linphone_small.pcap. Merge the cleanup commit first." >&2
   exit 2
 fi
-if ! git cat-file -e "$head_commit:tests/data/synthetic_call.pcap" 2>/dev/null; then
-  echo "HEAD is missing tests/data/synthetic_call.pcap. Merge the cleanup commit first." >&2
+if ! git cat-file -e "$head_commit:$capture_path" 2>/dev/null; then
+  echo "HEAD is missing the capture named by tests/data/synthetic_call.json. Merge the cleanup commit first." >&2
   exit 2
 fi
 

@@ -336,7 +336,12 @@ document.querySelector("#file").addEventListener("change", (event) => {
 
 document.querySelector("#sample").addEventListener("click", () => {
   setStatus("Loading the synthetic sample…");
-  fetch("../tests/data/synthetic_call.pcap")
+  fetch("../tests/data/synthetic_call.json")
+    .then((response) => {
+      if (!response.ok) throw new Error("sample manifest was not found next to this page");
+      return response.json();
+    })
+    .then((manifest) => fetch("../" + manifest.path))
     .then((response) => {
       if (!response.ok) throw new Error("sample capture was not found next to this page");
       return response.arrayBuffer();

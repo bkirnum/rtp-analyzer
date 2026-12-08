@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""One manifest for the synthetic call path, keys, and ports.
+
+tests/data/synthetic_call.json is the only file that may contain that path,
+those stream keys, or those ports. Tests, CI, CMake, docs, and web read it.
+A second copy is how check_process.py and the engine workflow drifted from
+the generator. Read tests/data/synthetic_call.json (or
+tests/data/synthetic_call_manifest.py) instead of pasting the values.
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = Path("tests/data/synthetic_call.json")
+SKIP_DIRS = {".git", "build", "node_modules", "__pycache__"}
+TEXT_SUFFIXES = {
+    ".py", ".md", ".yml", ".yaml", ".txt", ".js", ".html", ".css",
+    ".hpp", ".h", ".cpp", ".c", ".mm", ".sh", ".cmake", ".json",
+}
+
+
+def fail(message):
+    print(message, file=sys.stderr)
+    return 1
+
+
+def port_list(ports):
+    found = []
+    if not isinstance(ports, dict) or not ports:
+        return None
+    for value in ports.values():
+        if isinstance(value, int):
+            found.append(value)
+        elif isinstance(value, list) and value and all(isinstance(item, int) for item in value):
+            found.extend(value)
+        else:
+            return None
+    return found
+
+
+def literals(data):
+    path = data.get("path")
+    keys = data.get("keys")
+    ports = port_list(data.get("ports"))
+    if not isinstance(path, str) or not path or not isinstance(keys, dict) or not keys or ports is None:
+        return None
+    if not all(isinstance(value, str) and value for value in keys.values()):
+        return None
+    banned = [("path", path), ("path", Path(path).name)]
+    for name, value in keys.items():
+        banned.append(("keys." + name, value))
+    port_res = [(port, re.compile(rf'(?:"{port}"|\'{port}\'|=\s*{port}\b|:{port}\b)')) for port in ports]
+    return banned, port_res
+
+
+def main() -> int:
+    root = Path(sys.argv[1]).resolve() if len(sys.argv) == 2 else ROOT
+    if len(sys.argv) > 2:
+        print("usage: check_synthetic_call_manifest.py [repo-root]", file=sys.stderr)
+        return 2
+    manifest_path = root / MANIFEST
+    if not manifest_path.is_file():
+        return fail("missing tests/data/synthetic_call.json (path, keys, and ports)")
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        return fail("tests/data/synthetic_call.json is not valid JSON: " + str(error))
+    parsed = literals(data)
+    if parsed is None:
+        return fail("tests/data/synthetic_call.json must contain path, keys, and ports")
+    banned, port_res = parsed
+    hits = []
+    for path in root.rglob("*"):
+        if not path.is_file() or any(part in SKIP_DIRS for part in path.parts):
+            continue
+        relative = path.relative_to(root).as_posix()
+        if relative == MANIFEST.as_posix() or path.suffix == ".pcap":
+            continue
+        if path.suffix.lower() not in TEXT_SUFFIXES and path.name != "CMakeLists.txt":
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for number, line in enumerate(text.splitlines(), 1):
+            labels = []
+            for label, value in banned:
+                if value and value in line and label not in labels:
+                    labels.append(label)
+            labels.extend(f"ports {port}" for port, pattern in port_res if pattern.search(line))
+            if labels:
+                hits.append(
+                    f"{relative}:{number}: hard-coded {', '.join(labels)}. "
+                    "Read path, keys, and ports from tests/data/synthetic_call.json"
+                )
+    if hits:
+        return fail(
+            "The synthetic call path, keys, and ports belong only in tests/data/synthetic_call.json.\n"
+            + "\n".join(hits)
+        )
+    print("synthetic call manifest ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
