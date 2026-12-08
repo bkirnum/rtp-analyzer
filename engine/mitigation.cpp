@@ -835,6 +835,27 @@ struct Attempt {
   bool late = false;
 };
 
+// One recovery attempt. use_nack is false for RED, which is measured from the
+// loss observation only. Every other technique uses the earliest NACK that
+// names the sequence, compared with same_raw() inside first_nack_time().
+Attempt record_attempt(std::map<int64_t, std::vector<Attempt>>& attempts, const StreamAcc& stream, int64_t ext,
+                       const char* technique, double when, double loss_time, double limit, bool use_nack) {
+  Attempt attempt;
+  attempt.technique = technique;
+  attempt.time = when;
+  if (use_nack) {
+    const LossReference reference = loss_reference(stream, ext, loss_time);
+    attempt.basis = reference.basis;
+    attempt.delay = when - reference.time;
+  } else {
+    attempt.basis = "loss";
+    attempt.delay = when - loss_time;
+  }
+  attempt.late = attempt.delay > limit + kLatenessToleranceS;
+  attempts[ext].push_back(attempt);
+  return attempt;
+}
+
 struct FlexOutcome {
   bool decoded = false;
   bool have_repair_window = false;
@@ -1111,14 +1132,7 @@ FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const 
     const int64_t ext = item.first.second;
     const double when = item.second;
     const double loss_time = observed.count(ext) ? observed.at(ext) : when;
-    const LossReference reference = loss_reference(stream, ext, loss_time);
-    Attempt attempt;
-    attempt.technique = "FlexFEC";
-    attempt.time = when;
-    attempt.basis = reference.basis;
-    attempt.delay = when - reference.time;
-    attempt.late = attempt.delay > flex_limit + kLatenessToleranceS;
-    attempts[ext].push_back(attempt);
+    record_attempt(attempts, stream, ext, "FlexFEC", when, loss_time, flex_limit, true);
   }
   return outcome;
 }
@@ -1315,14 +1329,8 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
     if (!wire.count(ext)) continue;
     const auto seen = observed.find(ext);
     const double loss_time = seen == observed.end() ? copy.time : seen->second;
-    const LossReference reference = loss_reference(stream, ext, loss_time);
-    Attempt attempt;
-    attempt.technique = "rtx";
-    attempt.time = copy.time;
-    attempt.basis = reference.basis;
-    attempt.delay = copy.time - reference.time;
-    attempt.late = attempt.delay > options.playout_window_s + kLatenessToleranceS;
-    attempts[ext].push_back(attempt);
+    const Attempt attempt = record_attempt(attempts, stream, ext, "rtx", copy.time, loss_time,
+                                           options.playout_window_s, true);
     report.rtx_delays_s.push_back(attempt.delay);
   }
 
@@ -1332,13 +1340,7 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
     for (const RedCopy& copy : stream.reds) {
       if (copy.timestamp != timestamp) continue;
       const double loss_time = observed.count(ext) ? observed[ext] : copy.time;
-      Attempt attempt;
-      attempt.technique = "red";
-      attempt.time = copy.time;
-      attempt.basis = "loss";
-      attempt.delay = copy.time - loss_time;
-      attempt.late = attempt.delay > options.playout_window_s + kLatenessToleranceS;
-      attempts[ext].push_back(attempt);
+      record_attempt(attempts, stream, ext, "red", copy.time, loss_time, options.playout_window_s, false);
     }
   }
 
@@ -1447,14 +1449,7 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
       const int64_t missing_ext = item.first;
       const double when = item.second;
       const double loss_time = observed.count(missing_ext) ? observed.at(missing_ext) : when;
-      Attempt attempt;
-      attempt.technique = "fec";
-      attempt.time = when;
-      const LossReference reference = loss_reference(stream, missing_ext, loss_time);
-      attempt.basis = reference.basis;
-      attempt.delay = when - reference.time;
-      attempt.late = attempt.delay > options.playout_window_s + kLatenessToleranceS;
-      attempts[missing_ext].push_back(attempt);
+      record_attempt(attempts, stream, missing_ext, "fec", when, loss_time, options.playout_window_s, true);
     }
   }
 
@@ -1499,14 +1494,7 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
       const int64_t ext = item.first;
       const double when = item.second;
       const double loss_time = observed.count(ext) ? observed.at(ext) : when;
-      Attempt attempt;
-      attempt.technique = "LBRR";
-      attempt.time = when;
-      const LossReference reference = loss_reference(stream, ext, loss_time);
-      attempt.basis = reference.basis;
-      attempt.delay = when - reference.time;
-      attempt.late = attempt.delay > options.playout_window_s + kLatenessToleranceS;
-      attempts[ext].push_back(attempt);
+      record_attempt(attempts, stream, ext, "LBRR", when, loss_time, options.playout_window_s, true);
       report.opus_inband_fec_counted = true;
     }
   }

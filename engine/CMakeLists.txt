@@ -153,6 +153,10 @@ add_test(
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_nack_loop.py"
 )
 add_test(
+  NAME attempt_recording
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_attempt_recording.py"
+)
+add_test(
   NAME synthetic_call
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_synthetic_call.py"
           "$<TARGET_FILE:rtp_detect>"

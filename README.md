@@ -51,6 +51,7 @@ python3 tests/check_synthetic_call_manifest.py
 python3 tests/check_pcap_hygiene.py
 python3 tests/check_timing_constants.py
 python3 tests/check_nack_loop.py
+python3 tests/check_attempt_recording.py
 python3 tests/check_synthetic_call.py build/rtp_detect "$capture"
 python3 tests/check_synthetic_rtp.py build/rtp_detect
 python3 tests/check_sdp_parse.py build/rtp_detect
