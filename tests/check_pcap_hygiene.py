@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Every tests/data/*.pcap uses documentation addresses only.
 
-Parse IPv4 and IPv6 headers (including options and extension headers) and
-the payloads. Addresses must be RFC 5737 (192.0.2.0/24, 198.51.100.0/24,
+Parse IPv4 and IPv6 headers (including options and extension headers).
+Addresses in those headers must be RFC 5737 (192.0.2.0/24, 198.51.100.0/24,
 203.0.113.0/24) or RFC 3849 (2001:db8::/32). A public address in an IP
-header is how a real capture leaked into tests/data. Payloads must not
-contain a cookie or an email address outside RFC 2606 documentation names
-(example.com, example.net, example.org, example.invalid).
+header is how a real capture leaked into tests/data. SIP messages, including
+an SDP body, are the text this check scans. They must not contain a cookie,
+a non-documentation address, or an email address outside RFC 2606
+documentation names (example.com, example.net, example.org, example.invalid).
+RTP and RTCP payloads are binary. A colon pair in those bytes is not an
+IPv6 address, so they are not scanned.
 """
 
 import ipaddress
@@ -22,6 +25,11 @@ DOTTED = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 COLONED = re.compile(r"(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}")
 COOKIE = re.compile(rb"(?i)set-cookie|\bcookie\b")
 DOC_EMAIL = ("@example.com", "@example.net", "@example.org", "@example.invalid")
+PROTO_TCP = 6
+PROTO_UDP = 17
+# SIP methods are tokens. The response form is the status line from RFC 3261.
+SIP_REQUEST = re.compile(r"^[A-Za-z][A-Za-z0-9.!%*+_`'~-]*[ \t]+\S+[ \t]+SIP/2\.0$")
+SIP_RESPONSE = re.compile(r"^SIP/2\.0[ \t]+[1-6][0-9][0-9](?:[ \t]+\S.*)?$")
 ADDRESS_FIX = (
     "Use an RFC 5737 address (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) "
     "or an RFC 3849 address (2001:db8::/32)."
@@ -164,9 +172,9 @@ def walk_ipv6(packet):
         nxt = body[0]
         body = body[header_len:]
     if nxt in (4, 41):
-        nested, payload = ip_packet(body)
-        return addresses + nested, payload
-    return addresses, body
+        nested, proto, payload = ip_packet(body)
+        return addresses + nested, proto, payload
+    return addresses, nxt, body
 
 
 def ip_packet(packet):
@@ -182,12 +190,74 @@ def ip_packet(packet):
         proto = packet[9]
         body = packet[ihl:]
         if proto in (4, 41):
-            nested, payload = ip_packet(body)
-            return addresses + nested, payload
-        return addresses, body
+            nested, proto, payload = ip_packet(body)
+            return addresses + nested, proto, payload
+        return addresses, proto, body
     if version == 6:
         return walk_ipv6(packet)
     raise ValueError("IP version %d is not 4 or 6" % version)
+
+
+def transport_payload(proto, body):
+    """UDP or TCP payload. None when this is not a complete UDP or TCP segment."""
+    if proto == PROTO_UDP:
+        if len(body) < 8:
+            return None
+        length = struct.unpack_from(">H", body, 4)[0]
+        if length < 8 or length > len(body):
+            return None
+        return body[8:length]
+    if proto == PROTO_TCP:
+        if len(body) < 20:
+            return None
+        offset = (body[12] >> 4) * 4
+        if offset < 20 or len(body) < offset:
+            return None
+        return body[offset:]
+    return None
+
+
+def has_sdp_body(lines):
+    for raw in lines:
+        try:
+            line = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        name, sep, value = line.partition(":")
+        if sep and name.strip().lower() == "content-type":
+            return value.split(";", 1)[0].strip().lower() == "application/sdp"
+    return False
+
+
+def sip_bytes(payload):
+    """SIP headers, plus the body when it is SDP. None when this is not SIP."""
+    if not payload or not (payload[:1].isalpha() and payload[:1].isupper()):
+        return None
+    if b"\r\n\r\n" in payload:
+        sep = b"\r\n\r\n"
+    elif b"\n\n" in payload:
+        sep = b"\n\n"
+    else:
+        sep = None
+    head = payload if sep is None else payload.split(sep, 1)[0]
+    body = b"" if sep is None else payload.split(sep, 1)[1]
+    newline = b"\r\n" if b"\r\n" in head else b"\n"
+    lines = head.split(newline)
+    if not lines or not lines[0]:
+        return None
+    try:
+        start = lines[0].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if not (SIP_REQUEST.match(start) or SIP_RESPONSE.match(start)):
+        return None
+    if body and sep is not None and has_sdp_body(lines):
+        try:
+            body.decode("utf-8")
+        except UnicodeDecodeError:
+            return head
+        return head + sep + body
+    return head
 
 
 def payload_problems(payload):
@@ -233,7 +303,7 @@ def check_pcap(path):
         return [str(path) + ": pcap has no packets to check"]
     for index, (link, frame) in enumerate(packets):
         try:
-            addresses, payload = ip_packet(l3_frame(link, frame))
+            addresses, proto, payload = ip_packet(l3_frame(link, frame))
         except ValueError as error:
             problems.append("%s packet %d: %s" % (path, index, error))
             continue
@@ -244,8 +314,13 @@ def check_pcap(path):
                     "%s packet %d: %s is not a documentation address. %s"
                     % (path, index, shown, ADDRESS_FIX)
                 )
-        for problem in payload_problems(payload):
-            problems.append("%s packet %d: %s" % (path, index, problem))
+        # Binary RTP and RTCP stay unscanned. Opaque bytes can look like an
+        # IPv6 literal. SIP headers and an SDP body are the text protocols.
+        application = transport_payload(proto, payload)
+        scanned = sip_bytes(application) if application is not None else None
+        if scanned is not None:
+            for problem in payload_problems(scanned):
+                problems.append("%s packet %d: %s" % (path, index, problem))
     return problems
 
 

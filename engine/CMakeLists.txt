@@ -145,6 +145,10 @@ add_test(
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_pcap_hygiene.py"
 )
 add_test(
+  NAME enforcement_gaps
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_enforcement_gaps.py"
+)
+add_test(
   NAME timing_constants
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_timing_constants.py"
 )

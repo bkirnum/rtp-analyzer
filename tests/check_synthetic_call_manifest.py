@@ -7,7 +7,9 @@ those stream keys, or those ports. The same rule covers each entry under
 CMake, docs, and web read the manifest. A second copy is how
 check_process.py and the engine workflow drifted from the generator. Read
 tests/data/synthetic_call.json (or tests/data/synthetic_call_manifest.py)
-instead of pasting the values.
+instead of pasting the values. A port also counts as a whole number inside
+a list or tuple of integers. A longer number that only contains those
+digits does not.
 """
 
 import json
@@ -61,6 +63,20 @@ def take(node, prefix, banned, ports):
     return True
 
 
+def port_pattern(port):
+    """Match one hard-coded manifest port.
+
+    Quoted, assigned, or host:port. Also a whole number in a list or tuple
+    of integers. A word boundary keeps a longer number from matching. The
+    brackets have to contain only integers, so a call argument equal to a
+    port is left alone.
+    """
+    return re.compile(
+        rf'(?:"{port}"|\'{port}\'|=\s*{port}\b|:{port}\b|'
+        rf'[\[\(](?:\s*\d+\s*,)*\s*{port}\b\s*(?:,\s*\d+\s*)*,?\s*[\]\)])'
+    )
+
+
 def literals(data):
     if not isinstance(data, dict):
         return None
@@ -84,7 +100,7 @@ def literals(data):
         if port not in seen:
             seen.add(port)
             unique.append(port)
-    port_res = [(port, re.compile(rf'(?:"{port}"|\'{port}\'|=\s*{port}\b|:{port}\b)')) for port in unique]
+    port_res = [(port, port_pattern(port)) for port in unique]
     return banned, port_res
 
 
