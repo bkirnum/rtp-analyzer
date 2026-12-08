@@ -8,7 +8,8 @@
 namespace {
 
 void usage() {
-  std::cerr << "usage: rtp_process --select selection.json capture.pcap -o outdir [--playout-ms 200]\n";
+  std::cerr << "usage: rtp_process --select selection.json capture.pcap -o outdir [--playout-ms "
+            << kDefaultPlayoutWindowMs << "]\n";
 }
 
 std::string read_file(const std::string& path, std::string& error) {
@@ -28,7 +29,7 @@ int main(int argc, char** argv) {
   std::string selection_path;
   std::string capture;
   std::string outdir;
-  double playout_ms = 200;
+  double playout_ms = kDefaultPlayoutWindowMs;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--help" || arg == "-h") {

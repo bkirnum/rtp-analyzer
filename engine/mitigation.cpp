@@ -822,12 +822,12 @@ bool usefulness_deadline(const StreamAcc& stream, const std::map<int64_t, double
     }
   }
   if (have_nack) {
-    deadline = nack_time + limit + 1e-6;
+    deadline = nack_time + limit + kLatenessToleranceS;
     return true;
   }
   const auto seen = observed.find(ext);
   if (seen == observed.end()) return false;
-  deadline = seen->second + limit + 1e-6;
+  deadline = seen->second + limit + kLatenessToleranceS;
   return true;
 }
 
@@ -1012,7 +1012,7 @@ FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const 
         auto propose = [&](uint32_t ssrc, int64_t ext, double when) {
           const auto key = std::make_pair(ssrc, ext);
           const auto have = flex_time.find(key);
-          if (have != flex_time.end() && have->second <= when + 1e-12) return;
+          if (have != flex_time.end() && have->second <= when + kTimeTieToleranceS) return;
           const auto prop = proposals.find(key);
           if (prop == proposals.end() || when < prop->second) proposals[key] = when;
         };
@@ -1070,7 +1070,7 @@ FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const 
       bool changed = false;
       for (const auto& prop : proposals) {
         const auto have = flex_time.find(prop.first);
-        if (have != flex_time.end() && have->second <= prop.second + 1e-12) continue;
+        if (have != flex_time.end() && have->second <= prop.second + kTimeTieToleranceS) continue;
         flex_time[prop.first] = prop.second;
         changed = true;
       }
@@ -1104,7 +1104,7 @@ FlexOutcome apply_flexfec(StreamAcc& stream, const MediaSection* section, const 
       attempt.basis = "loss";
       attempt.delay = when - loss_time;
     }
-    attempt.late = attempt.delay > flex_limit + 1e-6;
+    attempt.late = attempt.delay > flex_limit + kLatenessToleranceS;
     attempts[ext].push_back(attempt);
   }
   return outcome;
@@ -1318,7 +1318,7 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
     attempt.basis = have_nack ? "nack" : "loss";
     const double reference = have_nack ? nack_time : loss_time;
     attempt.delay = copy.time - reference;
-    attempt.late = attempt.delay > options.playout_window_s + 1e-6;
+    attempt.late = attempt.delay > options.playout_window_s + kLatenessToleranceS;
     attempts[ext].push_back(attempt);
     report.rtx_delays_s.push_back(attempt.delay);
   }
@@ -1334,7 +1334,7 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
       attempt.time = copy.time;
       attempt.basis = "loss";
       attempt.delay = copy.time - loss_time;
-      attempt.late = attempt.delay > options.playout_window_s + 1e-6;
+      attempt.late = attempt.delay > options.playout_window_s + kLatenessToleranceS;
       attempts[ext].push_back(attempt);
     }
   }
@@ -1425,7 +1425,7 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
           }
           if (!ok || !wire.count(candidate.ext)) continue;
           const auto already = recovered_at.find(candidate.ext);
-          if (already != recovered_at.end() && already->second <= ready + 1e-12) continue;
+          if (already != recovered_at.end() && already->second <= ready + kTimeTieToleranceS) continue;
           const auto prop = proposals.find(candidate.ext);
           if (prop == proposals.end() || ready < prop->second) proposals[candidate.ext] = ready;
         }
@@ -1434,7 +1434,7 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
       bool changed = false;
       for (const auto& prop : proposals) {
         const auto have = recovered_at.find(prop.first);
-        if (have != recovered_at.end() && have->second <= prop.second + 1e-12) continue;
+        if (have != recovered_at.end() && have->second <= prop.second + kTimeTieToleranceS) continue;
         recovered_at[prop.first] = prop.second;
         changed = true;
       }
@@ -1463,7 +1463,7 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
       } else {
         attempt.delay = when - loss_time;
       }
-      attempt.late = attempt.delay > options.playout_window_s + 1e-6;
+      attempt.late = attempt.delay > options.playout_window_s + kLatenessToleranceS;
       attempts[missing_ext].push_back(attempt);
     }
   }
@@ -1528,7 +1528,7 @@ void finish_stream(StreamAcc& stream, const MediaSection* section, const std::ma
       } else {
         attempt.delay = when - loss_time;
       }
-      attempt.late = attempt.delay > options.playout_window_s + 1e-6;
+      attempt.late = attempt.delay > options.playout_window_s + kLatenessToleranceS;
       attempts[ext].push_back(attempt);
       report.opus_inband_fec_counted = true;
     }

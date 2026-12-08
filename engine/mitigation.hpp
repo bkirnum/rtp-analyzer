@@ -1,5 +1,7 @@
 #pragma once
 
+#include "timing.hpp"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -11,7 +13,7 @@
 // a different space (or, on the same SSRC, are not media) and do not fill a
 // hole. A recovery is in time when it arrives within playout_window_s of the
 // NACK that named the sequence, or of the media packet that revealed the gap
-// when no NACK named it. The window defaults to 200 ms and is an approximation
+// when no NACK named it. The window defaults to kDefaultPlayoutWindowS and is an approximation
 // for audio and video, not a measured jitter buffer. FlexFEC uses the SDP
 // repair-window (microseconds) as that limit when the session provides one,
 // and the playout window otherwise.
@@ -37,7 +39,7 @@
 // recovers nothing.
 
 struct MitigationOptions {
-  double playout_window_s = 0.2;
+  double playout_window_s = kDefaultPlayoutWindowS;
 };
 
 struct MitigationLoss {
@@ -80,7 +82,7 @@ struct MitigationGap {
 
 struct MitigationReport {
   std::string key;
-  double playout_window_s = 0.2;
+  double playout_window_s = kDefaultPlayoutWindowS;
   bool nack = false;
   bool rtx = false;
   bool red = false;

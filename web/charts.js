@@ -947,8 +947,10 @@
     });
   }
 
+  const kDefaultPlayoutWindowS = 0.2;
+
   function rtxDelayPoints(report) {
-    const windowS = Number(report.playout_window_s) > 0 ? Number(report.playout_window_s) : 0.2;
+    const windowS = Number(report.playout_window_s) > 0 ? Number(report.playout_window_s) : kDefaultPlayoutWindowS;
     const delays = (report.rtx_delays_s || []).map(Number).filter((value) => Number.isFinite(value) && value >= 0);
     const binS = 0.02;
     const span = Math.max(windowS, delays.reduce((max, value) => Math.max(max, value), 0), binS);

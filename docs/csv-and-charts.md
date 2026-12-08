@@ -243,7 +243,7 @@ The per-packet CSV columns above do not change. Recovery is a separate report so
 
 The browser process JSON puts the same object on `mitigation` and the same table on `mitigation_csv`. The stream summary shows the counts. The **Mitigation** chart reads `mitigation`, not a new CSV column.
 
-`--playout-ms` sets the lateness window (default 200). The browser always uses 200 ms. A recovery is late when its delay is greater than that window. Delay is measured from the Generic NACK that named the sequence, when one was seen, otherwise from the media packet that revealed the gap. The window is an approximation of a playout buffer for audio and video. It is not a measured jitter-buffer deadline. FlexFEC is the exception: when the flexfec payload's `a=fmtp` includes `repair-window`, that value is the lateness limit for FlexFEC. RTX, RED, ULPFEC, and Opus LBRR keep the playout window. With no repair-window, FlexFEC uses the playout window too.
+`--playout-ms` sets the lateness window (default `kDefaultPlayoutWindowMs` in `engine/timing.hpp`, 200 ms). The browser uses that same default. A recovery is late when its delay is greater than that window. Delay is measured from the Generic NACK that named the sequence, when one was seen, otherwise from the media packet that revealed the gap. The window is an approximation of a playout buffer for audio and video. It is not a measured jitter-buffer deadline. FlexFEC is the exception: when the flexfec payload's `a=fmtp` includes `repair-window`, that value is the lateness limit for FlexFEC. RTX, RED, ULPFEC, and Opus LBRR keep the playout window. With no repair-window, FlexFEC uses the playout window too.
 
 Wire loss is a media sequence number inside the span of media packets that never arrives as RTP on that SSRC. RTX, ULPFEC, and FlexFEC packets do not fill that hole. A packet recovered in time is credited to the earliest technique. When two techniques arrive at the same time, a full-fidelity recovery is credited ahead of LBRR. Residual loss is wire loss minus those in-time recoveries. A late recovery stays in the residual count and is also counted in `late_recoveries`.
 
@@ -267,7 +267,7 @@ Wire loss is a media sequence number inside the span of media packets that never
 | gaps | One row per media sequence gap that contains wire loss: `prev_t`, `t` (the packet that revealed the gap), `lost`, `recovered`, `late`, `residual`. The loss-burst list uses `t` to say how much of a burst was recovered. |
 | notes | Limits that apply to this stream, including the playout approximation and any detected-only technique. |
 
-An invented 20 ms stream loses sequences 13 and 14. A Generic NACK names both. RTX for 13 arrives 40 ms after the NACK, and RTX for 14 arrives 300 ms after it. With the default 200 ms window the report is wire loss 2, recovered by RTX 1, late 1, residual 1. Shortening the window with `--playout-ms 10` makes the 40 ms RTX late as well, so residual loss is 2.
+An invented 20 ms stream loses sequences 13 and 14. A Generic NACK names both. RTX for 13 arrives 40 ms after the NACK, and RTX for 14 arrives 300 ms after it. With the default window the report is wire loss 2, recovered by RTX 1, late 1, residual 1. Shortening the window with `--playout-ms 10` makes the 40 ms RTX late as well, so residual loss is 2.
 
 ### FlexFEC
 
@@ -437,7 +437,7 @@ This tab reads the [loss-mitigation report](#loss-mitigation), not a column of t
 
 **Loss.** The red line is cumulative packets lost on the wire. The green line is cumulative residual loss after recoveries that arrived inside the lateness limit. A marker sits on the red line at the capture time of a recovery. Blue is RTX, purple is RED, teal is ULPFEC or FlexFEC, rose is Opus LBRR, and grey is a recovery that arrived too late to be counted. Amber and red bands are the same congestion events and loss bursts as the other charts. Hover a marker for the sequence, the technique, the delay, and whether the delay was measured from a NACK or from the packet that revealed the loss.
 
-**RTX delay.** Stems are a 20 ms histogram of `rtx_delays_s`. The dashed vertical line is the playout window, 200 ms unless `rtp_process --playout-ms` changed it. Stems to the left of the line arrived in time. Stems on or to the right of it are late. A stream with no RTX for a lost sequence is an empty histogram with the window still drawn.
+**RTX delay.** Stems are a 20 ms histogram of `rtx_delays_s`. The dashed vertical line is the playout window (`kDefaultPlayoutWindowMs` in `engine/timing.hpp`, 200 ms) unless `rtp_process --playout-ms` changed it. Stems to the left of the line arrived in time. Stems on or to the right of it are late. A stream with no RTX for a lost sequence is an empty histogram with the window still drawn.
 
 FlexFEC uses the same teal markers as ULPFEC, and the hover names `FlexFEC`. Opus LBRR uses the rose markers, and the hover names `LBRR`. The caption repeats the report notes. When the report has a FlexFEC repair-window, the caption quotes that window as the FlexFEC lateness limit. The RTX histogram's dashed line stays the playout window.
 
