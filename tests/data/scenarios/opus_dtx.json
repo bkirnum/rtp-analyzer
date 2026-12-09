@@ -1,0 +1,51 @@
+{
+  "name": "opus_dtx",
+  "description": "Opus speech, then two silence packets 200 ms apart, then speech again. Each silence packet takes the next sequence number and jumps the RTP timestamp by the elapsed 200 ms. The capture time jumps by the same amount, so the gap is not loss and not a jitter spike. Silence packets are short DTX frames with the LBRR bit clear. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 6,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "seq_start": 1000,
+      "fmtp": "usedtx=1",
+      "segments": [
+        {
+          "count": 8,
+          "ptime_us": 20000,
+          "timestamp_step": 960,
+          "payload_bytes": 32,
+          "payload": "opus"
+        },
+        {
+          "count": 1,
+          "hold_slots": 10,
+          "ptime_us": 20000,
+          "timestamp_step": 960,
+          "payload_bytes": 3,
+          "payload": "opus_dtx"
+        },
+        {
+          "count": 1,
+          "hold_slots": 10,
+          "ptime_us": 20000,
+          "timestamp_step": 960,
+          "payload_bytes": 3,
+          "payload": "opus_dtx"
+        },
+        {
+          "count": 8,
+          "ptime_us": 20000,
+          "timestamp_step": 960,
+          "payload_bytes": 32,
+          "payload": "opus"
+        }
+      ]
+    }
+  ]
+}

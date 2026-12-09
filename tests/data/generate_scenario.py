@@ -29,16 +29,23 @@ Scenario JSON:
           "payload_bytes": 160,
           "seq_start": 1000,
           "drop": [4, 11],           # optional indexes left out of the capture
-          "rtcp_sr": false           # one sender report after the stream
+          "payload": "opaque",       # or opus, opus_dtx, opus_fec, cn
+          "fmtp": "useinbandfec=1",  # optional a=fmtp text for this payload type
+          "formats": [],             # extra payload types on the same stream
+          "segments": [],            # optional uneven schedule; replaces packets
+          "rtcp_sr": false           # one sender report after an even run
         }
       ]
     }
 
-Without SDP, the only stream phase 0 can predict is static PCMU (payload
-type 0). Opus-like audio sets "sdp" so the analyzer reads the rtpmap.
-"drop" is a hole in an otherwise even stream, not an impairment model.
-The payload is opaque bytes from the seed. Codecs, WebRTC packaging, and
-impairment models are later phases.
+Without SDP, every payload type has to be a static audio mapping (PCMU,
+PCMA, G722, CN) at that type's clock. Opus and telephone-event set "sdp"
+so the analyzer reads the rtpmap. "drop" is a hole in the sequence number
+space. "segments" is the uneven schedule: a hold of several frame slots
+jumps the timestamp without skipping a sequence number (Opus DTX, comfort
+noise), and a telephone-event segment is RFC 4733. An even run still uses
+"packets". The opaque payload is bytes from the seed. Opus, CN, and
+telephone-event payloads are the phase 1 shapes in scenario_writer.
 
 The expected file's "detect" object is the rtp_detect --json metrics for
 this capture: file counts and one candidate per stream. Floats are written
@@ -64,6 +71,15 @@ SIP_PORT = 5060
 # Gap between the INVITE and the first media timestamp, when SDP is embedded.
 SIP_LEAD_US = 20_000
 NTP_UNIX_OFFSET = 2_208_988_800
+# Static audio types the detect table names. The clock is the RTP clock.
+# G722 stays at 8000 Hz here: the 16000 Hz figure is the audio sample rate.
+STATIC_FORMATS = {
+    0: ("PCMU", 8000),
+    8: ("PCMA", 8000),
+    9: ("G722", 8000),
+    13: ("CN", 8000),
+}
+PAYLOAD_KINDS = ("opaque", "opus", "opus_dtx", "opus_fec", "cn")
 
 
 def die(message):
@@ -163,6 +179,145 @@ def check_scenario(scenario):
     return streams
 
 
+def check_encoding(value, label):
+    if not isinstance(value, str) or not value or "/" in value or not value.isascii():
+        die("%s must be an rtpmap encoding name" % label)
+    return value
+
+
+def check_format(fmt, label):
+    if not isinstance(fmt, dict):
+        die("%s must be an object" % label)
+    unknown = set(fmt) - {"payload_type", "codec", "clock_rate", "channels", "fmtp"}
+    if unknown:
+        die("%s has unknown fields: %s" % (label, ", ".join(sorted(unknown))))
+    for name in ("payload_type", "codec", "clock_rate"):
+        if name not in fmt:
+            die("%s is missing %s" % (label, name))
+    payload_type = require_int(fmt["payload_type"], label + " payload_type", 0, 127)
+    codec = check_encoding(fmt["codec"], label + " codec")
+    clock_rate = require_int(fmt["clock_rate"], label + " clock_rate", 1)
+    channels = fmt.get("channels")
+    if channels is not None:
+        require_int(channels, label + " channels", 1, 255)
+    fmtp = fmt.get("fmtp", "")
+    if not isinstance(fmtp, str) or "\n" in fmtp or "\r" in fmtp:
+        die("%s fmtp must be one line of text" % label)
+    return {
+        "payload_type": payload_type,
+        "codec": codec,
+        "clock_rate": clock_rate,
+        "channels": channels,
+        "fmtp": fmtp,
+    }
+
+
+def check_g722_step(fmt, ptime_us, timestamp_step, label):
+    """G.722's RTP clock is 8000 Hz. 20 ms is 160 timestamp units, not 320 samples."""
+    if fmt["codec"] != "G722":
+        return
+    if fmt["clock_rate"] != 8000:
+        die("%s G.722 RTP clock is 8000 Hz, not the 16000 Hz audio sample rate" % label)
+    if timestamp_step * 1_000_000 != ptime_us * 8000:
+        die(
+            "%s G.722 timestamp follows the 8000 Hz RTP clock: "
+            "20 ms advances it by 160, not by the 320 audio samples" % label
+        )
+
+
+def static_format(fmt):
+    return (
+        STATIC_FORMATS.get(fmt["payload_type"]) == (fmt["codec"], fmt["clock_rate"])
+        and fmt["channels"] is None
+        and not fmt["fmtp"]
+    )
+
+
+def check_segment(segment, index, label_prefix):
+    label = "%s.segments[%d]" % (label_prefix, index)
+    if not isinstance(segment, dict):
+        die("%s must be an object" % label)
+    kind = segment.get("type", "media")
+    if kind == "telephone-event":
+        fields = {
+            "type", "event", "volume", "updates", "end_repeats",
+            "ptime_us", "timestamp_step", "payload_type",
+        }
+        unknown = set(segment) - fields
+        if unknown:
+            die("%s has unknown fields: %s" % (label, ", ".join(sorted(unknown))))
+        for name in ("event", "volume", "updates", "end_repeats", "ptime_us", "timestamp_step", "payload_type"):
+            if name not in segment:
+                die("%s is missing %s" % (label, name))
+        event = require_int(segment["event"], label + " event", 0, 255)
+        volume = require_int(segment["volume"], label + " volume", 0, 63)
+        updates = require_int(segment["updates"], label + " updates", 1, 1000)
+        end_repeats = require_int(segment["end_repeats"], label + " end_repeats", 3, 3)
+        ptime_us = require_int(segment["ptime_us"], label + " ptime_us", 1)
+        timestamp_step = require_int(segment["timestamp_step"], label + " timestamp_step", 1)
+        payload_type = require_int(segment["payload_type"], label + " payload_type", 0, 127)
+        if updates * timestamp_step > 65535:
+            die("%s duration exceeds 16 bits" % label)
+        return {
+            "type": "telephone-event",
+            "event": event,
+            "volume": volume,
+            "updates": updates,
+            "end_repeats": end_repeats,
+            "ptime_us": ptime_us,
+            "timestamp_step": timestamp_step,
+            "payload_type": payload_type,
+        }
+    if kind != "media":
+        die("%s type must be media or telephone-event" % label)
+    fields = {
+        "type", "count", "ptime_us", "timestamp_step", "payload_bytes",
+        "payload", "payload_type", "hold_slots", "level",
+    }
+    unknown = set(segment) - fields
+    if unknown:
+        die("%s has unknown fields: %s" % (label, ", ".join(sorted(unknown))))
+    for name in ("count", "ptime_us", "timestamp_step", "payload_bytes"):
+        if name not in segment:
+            die("%s is missing %s" % (label, name))
+    count = require_int(segment["count"], label + " count", 1, 100_000)
+    ptime_us = require_int(segment["ptime_us"], label + " ptime_us", 1)
+    timestamp_step = require_int(segment["timestamp_step"], label + " timestamp_step", 0)
+    payload_bytes = require_int(segment["payload_bytes"], label + " payload_bytes", 1, 1200)
+    payload = segment.get("payload", "opaque")
+    if payload not in PAYLOAD_KINDS:
+        die("%s payload must be one of %s" % (label, ", ".join(PAYLOAD_KINDS)))
+    payload_type = segment.get("payload_type")
+    if payload_type is not None:
+        payload_type = require_int(payload_type, label + " payload_type", 0, 127)
+    hold_slots = segment.get("hold_slots", 1)
+    hold_slots = require_int(hold_slots, label + " hold_slots", 1, 10_000)
+    level = segment.get("level")
+    if payload == "cn":
+        if level is None:
+            die("%s comfort noise needs a level" % label)
+        level = require_int(level, label + " level", 0, 127)
+        if payload_bytes != 1:
+            die("%s comfort noise payload is one byte" % label)
+    elif level is not None:
+        die("%s level is only for comfort noise" % label)
+    if payload in ("opus", "opus_fec") and payload_bytes < 3:
+        die("%s opus frame needs a TOC byte, a flag byte, and one frame byte" % label)
+    if payload == "opus_dtx" and payload_bytes < 2:
+        die("%s opus DTX packet needs a TOC byte and one frame byte" % label)
+    return {
+        "type": "media",
+        "count": count,
+        "ptime_us": ptime_us,
+        "timestamp_step": timestamp_step,
+        "payload_bytes": payload_bytes,
+        "payload": payload,
+        "payload_type": payload_type,
+        "hold_slots": hold_slots,
+        "level": level,
+    }
+
+
 def check_stream(stream, index, sdp):
     label = "streams[%d]" % index
     if not isinstance(stream, dict):
@@ -170,60 +325,116 @@ def check_stream(stream, index, sdp):
     fields = {
         "key", "media", "codec", "clock_rate", "channels", "payload_type",
         "packets", "ptime_us", "timestamp_step", "payload_bytes", "seq_start",
-        "drop", "rtcp_sr",
+        "drop", "rtcp_sr", "payload", "fmtp", "formats", "segments",
     }
     unknown = set(stream) - fields
     if unknown:
         die("%s has unknown fields: %s" % (label, ", ".join(sorted(unknown))))
-    for name in ("key", "media", "codec", "clock_rate", "payload_type", "packets",
-                 "ptime_us", "timestamp_step", "payload_bytes", "seq_start"):
+    for name in ("key", "media", "codec", "clock_rate", "payload_type", "seq_start"):
         if name not in stream:
             die("%s is missing %s" % (label, name))
     if not isinstance(stream["key"], str) or not stream["key"]:
         die("%s key must name a manifest key" % label)
     if stream["media"] not in ("audio", "video"):
         die("%s media must be audio or video" % label)
-    codec = stream["codec"]
-    if not isinstance(codec, str) or not codec or "/" in codec or not codec.isascii():
-        die("%s codec must be an rtpmap encoding name" % label)
-    require_int(stream["clock_rate"], label + " clock_rate", 1)
+    codec = check_encoding(stream["codec"], label + " codec")
+    clock_rate = require_int(stream["clock_rate"], label + " clock_rate", 1)
     channels = stream.get("channels")
     if channels is not None:
         require_int(channels, label + " channels", 1, 255)
-    require_int(stream["payload_type"], label + " payload_type", 0, 127)
-    require_int(stream["packets"], label + " packets", 1, 100_000)
-    require_int(stream["ptime_us"], label + " ptime_us", 1)
-    require_int(stream["timestamp_step"], label + " timestamp_step", 0)
-    require_int(stream["payload_bytes"], label + " payload_bytes", 1, 1200)
-    require_int(stream["seq_start"], label + " seq_start", 0, 65535)
+    payload_type = require_int(stream["payload_type"], label + " payload_type", 0, 127)
+    seq_start = require_int(stream["seq_start"], label + " seq_start", 0, 65535)
+    fmtp = stream.get("fmtp", "")
+    if not isinstance(fmtp, str) or "\n" in fmtp or "\r" in fmtp:
+        die("%s fmtp must be one line of text" % label)
+    payload = stream.get("payload", "opaque")
+    if payload not in PAYLOAD_KINDS:
+        die("%s payload must be one of %s" % (label, ", ".join(PAYLOAD_KINDS)))
+    raw_formats = stream.get("formats", [])
+    if not isinstance(raw_formats, list):
+        die("%s formats must be a list" % label)
+    formats = [check_format(item, "%s.formats[%d]" % (label, i)) for i, item in enumerate(raw_formats)]
+    primary = {
+        "payload_type": payload_type,
+        "codec": codec,
+        "clock_rate": clock_rate,
+        "channels": channels,
+        "fmtp": fmtp,
+    }
+    format_list = [primary] + formats
+    seen_pt = set()
+    for fmt in format_list:
+        if fmt["payload_type"] in seen_pt:
+            die("%s repeats payload type %d" % (label, fmt["payload_type"]))
+        seen_pt.add(fmt["payload_type"])
+    raw_segments = stream.get("segments")
+    segmented = raw_segments is not None
+    if segmented:
+        if not isinstance(raw_segments, list) or not raw_segments:
+            die("%s segments must be a non-empty list" % label)
+        if any(name in stream for name in ("packets", "ptime_us", "timestamp_step", "payload_bytes")):
+            die("%s segments replace packets, ptime_us, timestamp_step, and payload_bytes" % label)
+        segments = [check_segment(item, i, label) for i, item in enumerate(raw_segments)]
+        packets = None
+        ptime_us = None
+        timestamp_step = None
+        payload_bytes = None
+    else:
+        for name in ("packets", "ptime_us", "timestamp_step", "payload_bytes"):
+            if name not in stream:
+                die("%s is missing %s" % (label, name))
+        packets = require_int(stream["packets"], label + " packets", 1, 100_000)
+        ptime_us = require_int(stream["ptime_us"], label + " ptime_us", 1)
+        timestamp_step = require_int(stream["timestamp_step"], label + " timestamp_step", 0)
+        payload_bytes = require_int(stream["payload_bytes"], label + " payload_bytes", 1, 1200)
+        segments = None
+        check_g722_step(primary, ptime_us, timestamp_step, label)
+        if payload == "cn" and payload_bytes != 1:
+            die("%s comfort noise payload is one byte" % label)
+        if payload in ("opus", "opus_fec") and payload_bytes < 3:
+            die("%s opus frame needs a TOC byte, a flag byte, and one frame byte" % label)
+        if payload == "opus_dtx" and payload_bytes < 2:
+            die("%s opus DTX packet needs a TOC byte and one frame byte" % label)
     drop = stream.get("drop", [])
     if not isinstance(drop, list) or any(isinstance(item, bool) or not isinstance(item, int) for item in drop):
         die("%s drop must be a list of packet indexes" % label)
-    if len(set(drop)) != len(drop) or any(item < 0 or item >= stream["packets"] for item in drop):
-        die("%s drop indexes must be unique and inside the stream" % label)
-    if len(drop) >= stream["packets"]:
-        die("%s drops every packet" % label)
+    if len(set(drop)) != len(drop) or any(item < 0 for item in drop):
+        die("%s drop indexes must be unique and non-negative" % label)
+    if not segmented:
+        if any(item >= packets for item in drop):
+            die("%s drop indexes must be unique and inside the stream" % label)
+        if len(drop) >= packets:
+            die("%s drops every packet" % label)
     rtcp_sr = stream.get("rtcp_sr", False)
     if not isinstance(rtcp_sr, bool):
         die("%s rtcp_sr must be a boolean" % label)
+    if segmented and rtcp_sr:
+        die("%s rtcp_sr is only implemented for an even packet run" % label)
     if not sdp:
-        if (stream["payload_type"] != 0 or codec != "PCMU" or stream["clock_rate"] != 8000
-                or channels is not None):
-            die("%s without SDP, phase 0 only reproduces static PCMU payload type 0" % label)
+        for fmt in format_list:
+            if not static_format(fmt):
+                die(
+                    "%s without SDP, %s/%d payload type %d is not a static audio mapping"
+                    % (label, fmt["codec"], fmt["clock_rate"], fmt["payload_type"])
+                )
     return {
         "key": stream["key"],
         "media": stream["media"],
         "codec": codec,
-        "clock_rate": stream["clock_rate"],
+        "clock_rate": clock_rate,
         "channels": channels,
-        "payload_type": stream["payload_type"],
-        "packets": stream["packets"],
-        "ptime_us": stream["ptime_us"],
-        "timestamp_step": stream["timestamp_step"],
-        "payload_bytes": stream["payload_bytes"],
-        "seq_start": stream["seq_start"],
+        "payload_type": payload_type,
+        "packets": packets,
+        "ptime_us": ptime_us,
+        "timestamp_step": timestamp_step,
+        "payload_bytes": payload_bytes,
+        "seq_start": seq_start,
         "drop": set(drop),
         "rtcp_sr": rtcp_sr,
+        "payload": payload,
+        "fmtp": fmtp,
+        "format_list": format_list,
+        "segments": segments,
     }
 
 
@@ -257,11 +468,158 @@ def fill_payload(rng, size):
     return bytes(data)
 
 
-def rtpmap(stream):
-    text = "%s/%d" % (stream["codec"], stream["clock_rate"])
-    if stream["channels"] is not None:
-        return text, "%d" % stream["channels"]
-    return text, ""
+def format_for(stream, payload_type):
+    for fmt in stream["format_list"]:
+        if fmt["payload_type"] == payload_type:
+            return fmt
+    die("payload type %d is not a format on %s" % (payload_type, stream["key"]))
+
+
+def media_payload(rng, stream, kind, size, lbrr, level):
+    stereo = stream["channels"] == 2
+    if kind == "opaque":
+        return fill_payload(rng, size)
+    if kind in ("opus", "opus_fec"):
+        body = fill_payload(rng, size - 2)
+        return packets.opus_silk_20ms(stereo, body, lbrr=lbrr)
+    if kind == "opus_dtx":
+        extra = fill_payload(rng, size - 1)
+        return packets.opus_dtx(stereo, extra)
+    if kind == "cn":
+        return packets.comfort_noise(level)
+    die("unknown payload %s" % kind)
+
+
+def make_item(stream, offset_us, seq, timestamp, payload, payload_type, marker):
+    fmt = format_for(stream, payload_type)
+    return {
+        "ts_offset": offset_us,
+        "seq": seq & 0xFFFF,
+        "timestamp": timestamp & 0xFFFFFFFF,
+        "payload": payload,
+        "payload_type": payload_type,
+        "marker": marker,
+        "clock_rate": fmt["clock_rate"],
+        "stream": stream,
+    }
+
+
+def expand_uniform(stream, rng):
+    sent = []
+    for index in range(stream["packets"]):
+        if index in stream["drop"]:
+            continue
+        lbrr = stream["payload"] == "opus_fec" and index > 0 and (index - 1) in stream["drop"]
+        payload = media_payload(rng, stream, stream["payload"], stream["payload_bytes"], lbrr, None)
+        sent.append(make_item(
+            stream,
+            index * stream["ptime_us"],
+            stream["seq_start"] + index,
+            index * stream["timestamp_step"],
+            payload,
+            stream["payload_type"],
+            False,
+        ))
+    return sent
+
+
+def expand_segments(stream, rng):
+    """Walk the schedule. A hold jumps time and the RTP timestamp together.
+
+    Sequence numbers advance once per slot, including a dropped slot, and
+    not at all for the frames a hold skips. That is DTX: the silence is not
+    a loss. A telephone-event keeps one timestamp while its duration grows,
+    then three end packets repeat the final duration. The next media
+    timestamp is the end of the event.
+    """
+    items = []
+    index = 0
+    started = False
+    last_us = 0
+    next_media_ts = 0
+    seq = stream["seq_start"]
+
+    def take_slot(offset_us, timestamp, payload, payload_type, marker):
+        nonlocal index, seq, started, last_us
+        if index not in stream["drop"]:
+            items.append(make_item(stream, offset_us, seq, timestamp, payload, payload_type, marker))
+        last_us = offset_us
+        seq = (seq + 1) & 0xFFFF
+        index += 1
+        started = True
+
+    for segment in stream["segments"]:
+        if segment["type"] == "telephone-event":
+            ptime = segment["ptime_us"]
+            step = segment["timestamp_step"]
+            if not started:
+                event_us = 0
+                event_ts = 0
+            else:
+                event_us = last_us + ptime
+                event_ts = next_media_ts
+            duration = 0
+            for update in range(segment["updates"]):
+                duration += step
+                payload = packets.telephone_event(segment["event"], False, segment["volume"], duration)
+                take_slot(
+                    event_us + update * ptime,
+                    event_ts,
+                    payload,
+                    segment["payload_type"],
+                    update == 0,
+                )
+            for repeat in range(segment["end_repeats"]):
+                payload = packets.telephone_event(segment["event"], True, segment["volume"], duration)
+                take_slot(
+                    event_us + (segment["updates"] + repeat) * ptime,
+                    event_ts,
+                    payload,
+                    segment["payload_type"],
+                    False,
+                )
+            # The redundant end packets share the event timestamp. Media
+            # resumes at the end of the event, one pacing interval after
+            # the last of those packets.
+            next_media_ts = (event_ts + duration) & 0xFFFFFFFF
+            continue
+        payload_type = stream["payload_type"] if segment["payload_type"] is None else segment["payload_type"]
+        fmt = format_for(stream, payload_type)
+        check_g722_step(fmt, segment["ptime_us"], segment["timestamp_step"], stream["key"])
+        ptime = segment["ptime_us"]
+        step = segment["timestamp_step"]
+        for number in range(segment["count"]):
+            if not started:
+                if segment["hold_slots"] != 1:
+                    die("%s cannot start with a timestamp jump" % stream["key"])
+                offset_us = 0
+                timestamp = 0
+            else:
+                slots = segment["hold_slots"] if number == 0 else 1
+                offset_us = last_us + slots * ptime
+                timestamp = (next_media_ts + (slots - 1) * step) & 0xFFFFFFFF
+            if index in stream["drop"]:
+                last_us = offset_us
+                next_media_ts = (timestamp + step) & 0xFFFFFFFF
+                seq = (seq + 1) & 0xFFFF
+                index += 1
+                started = True
+                continue
+            lbrr = segment["payload"] == "opus_fec" and index > 0 and (index - 1) in stream["drop"]
+            payload = media_payload(
+                rng, stream, segment["payload"], segment["payload_bytes"], lbrr, segment["level"],
+            )
+            items.append(make_item(stream, offset_us, seq, timestamp, payload, payload_type, False))
+            last_us = offset_us
+            next_media_ts = (timestamp + step) & 0xFFFFFFFF
+            seq = (seq + 1) & 0xFFFF
+            index += 1
+            started = True
+    if stream["drop"] and (max(stream["drop"]) >= index or len(stream["drop"]) >= index):
+        die("%s drop indexes must be inside the schedule and must leave a packet" % stream["key"])
+    if not items:
+        die("%s produced no packets" % stream["key"])
+    return items
 
 
 def render_sdp(streams, seed):
@@ -275,11 +633,16 @@ def render_sdp(streams, seed):
     ]
     for stream in streams:
         endpoint = stream["endpoint"]
-        mapping = "%s/%d" % (stream["codec"], stream["clock_rate"])
-        if stream["channels"] is not None:
-            mapping += "/%d" % stream["channels"]
-        lines.append("m=%s %d RTP/AVP %d" % (stream["media"], endpoint["dst_port"], stream["payload_type"]))
-        lines.append("a=rtpmap:%d %s" % (stream["payload_type"], mapping))
+        formats = stream["format_list"]
+        offered = " ".join(str(fmt["payload_type"]) for fmt in formats)
+        lines.append("m=%s %d RTP/AVP %s" % (stream["media"], endpoint["dst_port"], offered))
+        for fmt in formats:
+            mapping = "%s/%d" % (fmt["codec"], fmt["clock_rate"])
+            if fmt["channels"] is not None:
+                mapping += "/%d" % fmt["channels"]
+            lines.append("a=rtpmap:%d %s" % (fmt["payload_type"], mapping))
+            if fmt["fmtp"]:
+                lines.append("a=fmtp:%d %s" % (fmt["payload_type"], fmt["fmtp"]))
         if stream["rtcp_sr"]:
             lines.append("a=rtcp:%d" % stream["rtcp_dst"])
     return ("\r\n".join(lines) + "\r\n").encode("ascii")
@@ -365,21 +728,42 @@ def sequence_metrics(seqs):
     return state["base"], state["max_seq"], state["gaps"], lost, state["backward"]
 
 
-def jitter_seconds(arrivals, timestamps, clock):
-    """RFC 3550 smoothing from engine/detect.cpp note_jitter."""
-    if clock <= 0 or len(arrivals) < 2:
-        return None
+def jitter_seconds(sent):
+    """RFC 3550 smoothing from engine/detect.cpp note_jitter.
+
+    A packet whose clock differs from the clock already in use is ignored
+    and does not move the previous arrival or timestamp. Returns the jitter
+    and the clock that was used, or (None, 0) when jitter is not known.
+    """
+    if len(sent) < 2:
+        return None, 0
     jitter = 0.0
-    prev_arrival = arrivals[0]
-    prev_ts = timestamps[0]
-    for arrival, timestamp in zip(arrivals[1:], timestamps[1:]):
+    started = False
+    prev_arrival = 0.0
+    prev_ts = 0
+    locked = 0
+    for item in sent:
+        clock = item["clock_rate"]
+        arrival = capture_seconds(item["ts"])
+        if clock <= 0:
+            continue
+        if locked and locked != clock:
+            continue
+        locked = clock
+        if not started:
+            started = True
+            prev_arrival = arrival
+            prev_ts = item["timestamp"]
+            continue
         delta_arrival = arrival - prev_arrival
-        delta_ts = uint32_delta(timestamp, prev_ts) / float(clock)
+        delta_ts = uint32_delta(item["timestamp"], prev_ts) / float(clock)
         diff = delta_arrival - delta_ts
         jitter += (abs(diff) - jitter) / 16.0
         prev_arrival = arrival
-        prev_ts = timestamp
-    return jitter
+        prev_ts = item["timestamp"]
+    if not started:
+        return None, 0
+    return jitter, locked
 
 
 def backward_timestamps(timestamps):
@@ -394,10 +778,13 @@ def backward_timestamps(timestamps):
     return steps, backward
 
 
-def flag_names(packet_count, lost, backward_seq, ts_steps, backward_ts, payload_type):
+def flag_names(packet_count, lost, backward_seq, ts_steps, backward_ts, payload_types):
     names = []
-    if 72 <= payload_type <= 76:
-        names.append("rtcp_reserved_pt")
+    # detect.cpp walks payload types in std::map order, which is the decimal
+    # text, then adds the packet-count flags.
+    for payload_type in sorted(payload_types, key=str):
+        if 72 <= payload_type <= 76:
+            names.append("rtcp_reserved_pt")
     if packet_count < 5:
         names.append("few_packets")
     if packet_count > 1 and backward_seq * 10 > (packet_count - 1) and backward_seq > 2:
@@ -409,18 +796,49 @@ def flag_names(packet_count, lost, backward_seq, ts_steps, backward_ts, payload_
     return names
 
 
+def describe_format(stream, fmt):
+    codec = "%s/%d" % (fmt["codec"], fmt["clock_rate"])
+    parameters = "" if fmt["channels"] is None else "%d" % fmt["channels"]
+    source = "sdp" if stream["sdp"] else "static_pt"
+    return codec, parameters, source
+
+
 def candidate_for(stream, sent, rtcp_on_candidate):
     endpoint = stream["endpoint"]
-    codec, parameters = rtpmap(stream)
-    source = "sdp" if stream["sdp"] else "static_pt"
     arrivals = [capture_seconds(item["ts"]) for item in sent]
     timestamps = [item["timestamp"] for item in sent]
     seq_first, seq_last, gaps, lost, backward_seq = sequence_metrics(item["seq"] for item in sent)
     ts_steps, backward_ts = backward_timestamps(timestamps)
-    jitter = jitter_seconds(arrivals, timestamps, stream["clock_rate"])
-    flags = flag_names(len(sent), lost, backward_seq, ts_steps, backward_ts, stream["payload_type"])
+    counts = {}
+    for item in sent:
+        counts[item["payload_type"]] = counts.get(item["payload_type"], 0) + 1
+    best_pt = None
+    best_count = 0
+    tied = False
+    for payload_type, count in counts.items():
+        if count > best_count:
+            best_pt = payload_type
+            best_count = count
+            tied = False
+        elif count == best_count:
+            tied = True
+    if tied:
+        die("%s has two payload types with the same packet count" % stream["key"])
+    codec, parameters, source = describe_format(stream, format_for(stream, best_pt))
+    jitter, jitter_clock = jitter_seconds(sent)
+    clock_rate = jitter_clock if jitter is not None else format_for(stream, best_pt)["clock_rate"]
+    flags = flag_names(len(sent), lost, backward_seq, ts_steps, backward_ts, list(counts))
+    payload_types = []
+    for payload_type in sorted(counts):
+        row_codec, _row_parameters, row_source = describe_format(stream, format_for(stream, payload_type))
+        payload_types.append({
+            "codec": row_codec,
+            "codec_source": row_source,
+            "packets": counts[payload_type],
+            "pt": payload_type,
+        })
     return {
-        "clock_rate": stream["clock_rate"],
+        "clock_rate": clock_rate,
         "codec": codec,
         "codec_source": source,
         "dst_ip": endpoint["dst_ip"],
@@ -435,12 +853,7 @@ def candidate_for(stream, sent, rtcp_on_candidate):
         "last_timestamp": arrivals[-1],
         "packet_count": len(sent),
         "packets_lost_estimate": lost,
-        "payload_types": [{
-            "codec": codec,
-            "codec_source": source,
-            "packets": len(sent),
-            "pt": stream["payload_type"],
-        }],
+        "payload_types": payload_types,
         "rtcp_packets": rtcp_on_candidate,
         "selected_by_default": not flags,
         "seq_first": seq_first,
@@ -500,19 +913,9 @@ def build(scenario, entry, seed):
     sent_by_stream = []
     rtp_units = []
     for stream in streams:
-        sent = []
-        for index in range(stream["packets"]):
-            if index in stream["drop"]:
-                continue
-            payload = fill_payload(rng, stream["payload_bytes"])
-            item = {
-                "ts": epoch + lead + index * stream["ptime_us"],
-                "seq": (stream["seq_start"] + index) & 0xFFFF,
-                "timestamp": (index * stream["timestamp_step"]) & 0xFFFFFFFF,
-                "payload": payload,
-                "stream": stream,
-            }
-            sent.append(item)
+        sent = expand_segments(stream, rng) if stream["segments"] is not None else expand_uniform(stream, rng)
+        for item in sent:
+            item["ts"] = epoch + lead + item["ts_offset"]
             rtp_units.append(item)
         sent_by_stream.append(sent)
 
@@ -540,11 +943,12 @@ def build(scenario, entry, seed):
             "sport": endpoint["src_port"],
             "dport": endpoint["dst_port"],
             "payload": packets.rtp(
-                item["stream"]["payload_type"],
+                item["payload_type"],
                 item["seq"],
                 item["timestamp"],
                 endpoint["ssrc"],
                 item["payload"],
+                marker=item["marker"],
             ),
         })
     rtcp_count = 0

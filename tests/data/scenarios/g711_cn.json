@@ -1,0 +1,50 @@
+{
+  "name": "g711_cn",
+  "description": "PCMU, then one RFC 3389 comfort-noise packet, then 200 ms of silence, then PCMU again. The noise packet and the resumed speech keep consecutive sequence numbers, and the silence jumps the timestamp by the elapsed time. The noise level is the low 7 bits of the one-byte payload. Both payload types are static, so the capture has no SDP. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 8,
+  "epoch_us": 1700000000000000,
+  "sdp": false,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "PCMU",
+      "clock_rate": 8000,
+      "payload_type": 0,
+      "seq_start": 1000,
+      "formats": [
+        {
+          "payload_type": 13,
+          "codec": "CN",
+          "clock_rate": 8000
+        }
+      ],
+      "segments": [
+        {
+          "count": 8,
+          "ptime_us": 20000,
+          "timestamp_step": 160,
+          "payload_bytes": 160,
+          "payload": "opaque"
+        },
+        {
+          "count": 1,
+          "ptime_us": 20000,
+          "timestamp_step": 160,
+          "payload_bytes": 1,
+          "payload": "cn",
+          "payload_type": 13,
+          "level": 30
+        },
+        {
+          "count": 8,
+          "hold_slots": 10,
+          "ptime_us": 20000,
+          "timestamp_step": 160,
+          "payload_bytes": 160,
+          "payload": "opaque"
+        }
+      ]
+    }
+  ]
+}

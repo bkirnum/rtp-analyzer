@@ -1,0 +1,49 @@
+{
+  "detect": {
+    "candidates": [
+      {
+        "clock_rate": 48000,
+        "codec": "opus/48000",
+        "codec_source": "sdp",
+        "dst_ip": "198.51.100.56",
+        "dst_port": 18172,
+        "duration_seconds": 0.300000,
+        "encoding_parameters": "2",
+        "first_timestamp": 1700000000.020000,
+        "flags": [],
+        "jitter_seconds": 0.000000,
+        "kind": "rtp",
+        "last_timestamp": 1700000000.320000,
+        "packet_count": 13,
+        "packets_lost_estimate": 3,
+        "payload_types": [
+          {
+            "codec": "opus/48000",
+            "codec_source": "sdp",
+            "packets": 13,
+            "pt": 111
+          }
+        ],
+        "rtcp_packets": 0,
+        "selected_by_default": true,
+        "seq_first": 1000,
+        "seq_last": 1015,
+        "sequence_gaps": 3,
+        "src_ip": "192.0.2.46",
+        "src_port": 18170,
+        "ssrc": "0x0a11d004",
+        "suspicious": false,
+        "transport": "udp"
+      }
+    ],
+    "dtls_packets": 0,
+    "error": "",
+    "packets_read": 15,
+    "rtcp_packets": 1,
+    "rtp_packets": 13,
+    "sip_packets": 1,
+    "stun_packets": 0
+  },
+  "scenario": "opus_fec",
+  "seed": 7
+}

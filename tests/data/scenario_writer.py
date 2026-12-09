@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Ethernet / IPv4 / UDP / RTP and a basic RTCP sender report.
 
-Phase 0 of the synthetic capture generator. Later phases add codecs,
-WebRTC packaging, and impairments on top of these headers. Addresses have
-to be RFC 5737 documentation addresses. The bytes are a pure function of
-the arguments, so one scenario and one seed always rebuild the same capture.
+Phase 0 of the synthetic capture generator. Phase 1 adds the audio payload
+shapes that sit on these headers: a 20 ms Opus SILK frame, an Opus DTX
+packet, RFC 3389 comfort noise, and an RFC 4733 telephone-event. Addresses
+have to be RFC 5737 documentation addresses. The bytes are a pure function
+of the arguments, so one scenario and one seed always rebuild the same capture.
 """
 
 import ipaddress
@@ -88,6 +89,65 @@ def rtp(payload_type, sequence, timestamp, ssrc, payload, marker=False):
         ssrc & 0xFFFFFFFF,
     )
     return header + bytes(payload)
+
+
+def opus_silk_20ms(stereo, body, lbrr=False):
+    """One 20 ms SILK narrowband frame, RFC 6716 config 1, code 0.
+
+    The TOC stereo bit follows `stereo`. The first frame byte is VAD (0x80)
+    or the in-band FEC LBRR flag (0x40). LBRR is the bit after the VAD flags
+    inside the SILK frame, not a bit in the TOC. A frame of one byte or less
+    is not FEC. `body` is every frame byte after that flag.
+    """
+    if not isinstance(stereo, bool):
+        raise ValueError("opus stereo flag must be a boolean")
+    if not isinstance(lbrr, bool):
+        raise ValueError("opus LBRR flag must be a boolean")
+    body = bytes(body)
+    toc = (1 << 3) | (0x04 if stereo else 0)
+    flag = 0x40 if lbrr else 0x80
+    return bytes([toc, flag]) + body
+
+
+def opus_dtx(stereo, extra=b""):
+    """A short Opus packet for a DTX silence slot.
+
+    Same 20 ms SILK TOC as a speech frame. The first frame byte has the VAD
+    bit and both LBRR bits cleared. On a stereo packet the second LBRR flag
+    is bit 4, so a silence packet is not in-band FEC.
+    """
+    if not isinstance(stereo, bool):
+        raise ValueError("opus stereo flag must be a boolean")
+    extra = bytes(extra)
+    toc = (1 << 3) | (0x04 if stereo else 0)
+    if extra:
+        extra = bytes([extra[0] & 0x2F]) + extra[1:]
+    return bytes([toc]) + extra
+
+
+def comfort_noise(level):
+    """RFC 3389 comfort noise. One byte: the level is the low 7 bits."""
+    if isinstance(level, bool) or not isinstance(level, int) or not 0 <= level <= 127:
+        raise ValueError("comfort noise level must be 0..127")
+    return bytes([level])
+
+
+def telephone_event(event, end, volume, duration):
+    """RFC 4733 telephone-event. Four bytes: event, E/R/volume, duration.
+
+    Duration is in RTP timestamp units and is big-endian. The reserved bit
+    stays 0. `end` is the E bit; the generator sends that packet three times.
+    """
+    if isinstance(event, bool) or not isinstance(event, int) or not 0 <= event <= 255:
+        raise ValueError("telephone-event id out of range")
+    if not isinstance(end, bool):
+        raise ValueError("telephone-event end flag must be a boolean")
+    if isinstance(volume, bool) or not isinstance(volume, int) or not 0 <= volume <= 63:
+        raise ValueError("telephone-event volume is 6 bits")
+    if isinstance(duration, bool) or not isinstance(duration, int) or not 0 <= duration <= 65535:
+        raise ValueError("telephone-event duration is 16 bits")
+    second = (0x80 if end else 0) | volume
+    return struct.pack(">BBH", event, second, duration)
 
 
 def rtcp_sender_report(ssrc, ntp_seconds, ntp_fraction, rtp_timestamp, packet_count, octet_count):

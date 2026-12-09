@@ -1,0 +1,55 @@
+{
+  "detect": {
+    "candidates": [
+      {
+        "clock_rate": 8000,
+        "codec": "PCMU/8000",
+        "codec_source": "sdp",
+        "dst_ip": "198.51.100.58",
+        "dst_port": 18192,
+        "duration_seconds": 0.440000,
+        "encoding_parameters": "",
+        "first_timestamp": 1700000000.020000,
+        "flags": [],
+        "jitter_seconds": 0.006219,
+        "kind": "rtp",
+        "last_timestamp": 1700000000.460000,
+        "packet_count": 23,
+        "packets_lost_estimate": 0,
+        "payload_types": [
+          {
+            "codec": "PCMU/8000",
+            "codec_source": "sdp",
+            "packets": 16,
+            "pt": 0
+          },
+          {
+            "codec": "telephone-event/8000",
+            "codec_source": "sdp",
+            "packets": 7,
+            "pt": 101
+          }
+        ],
+        "rtcp_packets": 0,
+        "selected_by_default": true,
+        "seq_first": 1000,
+        "seq_last": 1022,
+        "sequence_gaps": 0,
+        "src_ip": "192.0.2.48",
+        "src_port": 18190,
+        "ssrc": "0x0d7f0101",
+        "suspicious": false,
+        "transport": "udp"
+      }
+    ],
+    "dtls_packets": 0,
+    "error": "",
+    "packets_read": 24,
+    "rtcp_packets": 0,
+    "rtp_packets": 23,
+    "sip_packets": 1,
+    "stun_packets": 0
+  },
+  "scenario": "g711_dtmf",
+  "seed": 9
+}

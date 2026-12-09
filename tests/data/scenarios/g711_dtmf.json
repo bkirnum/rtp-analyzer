@@ -1,0 +1,51 @@
+{
+  "name": "g711_dtmf",
+  "description": "PCMU, then digit 5 as an RFC 4733 telephone-event, then PCMU again. The first event packet sets the marker bit. Four packets share the event timestamp and grow the duration by one 20 ms frame. Three end-of-event packets repeat the final duration with the E bit set. Speech resumes at that timestamp. The RFC 3550 jitter estimate moves while the timestamp stays put and capture time does not; the sequence stays contiguous. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 9,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "PCMU",
+      "clock_rate": 8000,
+      "payload_type": 0,
+      "seq_start": 1000,
+      "formats": [
+        {
+          "payload_type": 101,
+          "codec": "telephone-event",
+          "clock_rate": 8000,
+          "fmtp": "0-15"
+        }
+      ],
+      "segments": [
+        {
+          "count": 8,
+          "ptime_us": 20000,
+          "timestamp_step": 160,
+          "payload_bytes": 160,
+          "payload": "opaque"
+        },
+        {
+          "type": "telephone-event",
+          "event": 5,
+          "volume": 10,
+          "updates": 4,
+          "end_repeats": 3,
+          "ptime_us": 20000,
+          "timestamp_step": 160,
+          "payload_type": 101
+        },
+        {
+          "count": 8,
+          "ptime_us": 20000,
+          "timestamp_step": 160,
+          "payload_bytes": 160,
+          "payload": "opaque"
+        }
+      ]
+    }
+  ]
+}

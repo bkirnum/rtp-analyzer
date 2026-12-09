@@ -118,6 +118,26 @@ def writer_checks(writer):
     report = writer.rtcp_sender_report(1, 2, 3, 4, 5, 6)
     if len(report) != 28 or report[1] != 200:
         return fail("RTCP sender report is not a 28-byte PT 200 packet")
+    speech = writer.opus_silk_20ms(True, b"\x11\x22", lbrr=False)
+    repair = writer.opus_silk_20ms(True, b"\x11\x22", lbrr=True)
+    # Config 1, stereo, code 0 is 0x0C. LBRR is bit 6 of the first frame byte.
+    if speech[:2] != b"\x0c\x80" or repair[:2] != b"\x0c\x40" or speech[2:] != b"\x11\x22":
+        return fail("opus 20 ms frame did not set the TOC or the LBRR flag")
+    silence = writer.opus_dtx(True, b"\xff\x01")
+    if silence[0] != 0x0C or silence[1] & 0xD0:
+        return fail("opus DTX packet kept a VAD or LBRR flag")
+    if writer.comfort_noise(30) != b"\x1e":
+        return fail("comfort noise level was not the low 7 bits")
+    try:
+        writer.comfort_noise(200)
+    except ValueError:
+        pass
+    else:
+        return fail("comfort noise accepted a level above 127")
+    tone = writer.telephone_event(5, False, 10, 160)
+    ended = writer.telephone_event(5, True, 10, 640)
+    if tone != bytes((5, 10, 0, 160)) or ended != bytes((5, 0x8A, 2, 128)):
+        return fail("telephone-event payload is not event, E/R/volume, duration")
     one = writer.classic_pcap([(1_700_000_000_000_000, frame)])
     two = writer.classic_pcap([(1_700_000_000_000_000, frame)])
     if one != two or not one.startswith(writer.PCAP_HEADER):
@@ -144,6 +164,197 @@ def sender_reports(blob):
             rtp_ts, count, octets = struct.unpack_from(">III", payload, 16)
             found.append((rtp_ts, count, octets))
     return found
+
+
+def iter_rtp(blob, payload_types):
+    """RTP packets whose payload type is one this scenario sends. RTCP is not."""
+    offset = 24
+    found = []
+    while offset + 16 <= len(blob):
+        _sec, _usec, included, _orig = struct.unpack_from("<IIII", blob, offset)
+        offset += 16
+        frame = blob[offset:offset + included]
+        offset += included
+        if len(frame) < 42 or frame[12:14] != b"\x08\x00":
+            continue
+        ihl = (frame[14] & 0x0F) * 4
+        if len(frame) < 14 + ihl + 8 or frame[14 + 9] != 17:
+            continue
+        udp = frame[14 + ihl:]
+        if len(udp) < 8:
+            continue
+        payload = udp[8:struct.unpack_from(">H", udp, 4)[0]]
+        if len(payload) < 12 or (payload[0] & 0xC0) != 0x80:
+            continue
+        if payload[0] & 0x3F:
+            continue
+        pt = payload[1] & 0x7F
+        if pt not in payload_types:
+            continue
+        seq, timestamp = struct.unpack_from(">HI", payload, 2)
+        found.append({
+            "seq": seq,
+            "timestamp": timestamp,
+            "pt": pt,
+            "marker": bool(payload[1] & 0x80),
+            "payload": payload[12:],
+        })
+    return found
+
+
+def scenario_pts(scenario):
+    found = set()
+    for stream in scenario["streams"]:
+        found.add(stream["payload_type"])
+        for fmt in stream.get("formats", []):
+            found.add(fmt["payload_type"])
+        for segment in stream.get("segments", []):
+            if "payload_type" in segment:
+                found.add(segment["payload_type"])
+    return found
+
+
+def opus_lbrr(payload):
+    """The LBRR bit in a 20 ms SILK frame, matching engine/mitigation.cpp."""
+    if len(payload) < 3 or payload[0] & 0x80 or (payload[0] >> 3) != 1:
+        return False
+    if len(payload) - 1 <= 1:
+        return False
+    if (payload[1] >> 6) & 1:
+        return True
+    return bool(payload[0] & 0x04 and (payload[1] >> 4) & 1)
+
+
+def telephone_fields(payload):
+    if len(payload) != 4:
+        return None
+    event, second, duration = struct.unpack(">BBH", payload)
+    return {
+        "event": event,
+        "end": bool(second & 0x80),
+        "reserved": bool(second & 0x40),
+        "volume": second & 0x3F,
+        "duration": duration,
+    }
+
+
+def check_uniform_clock(name, stream, rtp):
+    if "segments" in stream:
+        return 0
+    step = stream["timestamp_step"]
+    previous = rtp[0]
+    for packet in rtp[1:]:
+        seq_delta = (packet["seq"] - previous["seq"]) & 0xFFFF
+        ts_delta = (packet["timestamp"] - previous["timestamp"]) & 0xFFFFFFFF
+        if ts_delta != (seq_delta * step) & 0xFFFFFFFF:
+            return fail(
+                "%s timestamp moved %s for a sequence step of %s, want %s"
+                % (name, ts_delta, seq_delta, seq_delta * step)
+            )
+        previous = packet
+    if stream["codec"] == "G722":
+        if stream["clock_rate"] != 8000 or stream["timestamp_step"] * 1_000_000 != stream["ptime_us"] * 8000:
+            return fail(
+                "%s G.722 RTP clock is 8000 Hz, so 20 ms advances the timestamp by 160, "
+                "not by the 320 audio samples" % name
+            )
+    return 0
+
+
+def check_schedule(name, scenario, rtp):
+    """The packet shapes detect does not report: DTX jumps, LBRR, CN, DTMF."""
+    if len(scenario["streams"]) != 1:
+        return 0
+    stream = scenario["streams"][0]
+    if "segments" not in stream:
+        if stream.get("payload") == "opus_fec":
+            return check_fec(name, stream, rtp)
+        return 0
+    if stream.get("drop"):
+        return fail("%s schedule drops are not what these checks model" % name)
+    segments = stream["segments"]
+    previous = None
+    jumps = []
+    for packet in rtp:
+        if previous is not None:
+            seq_delta = (packet["seq"] - previous["seq"]) & 0xFFFF
+            ts_delta = (packet["timestamp"] - previous["timestamp"]) & 0xFFFFFFFF
+            if seq_delta != 1:
+                return fail("%s sequence jumped by %s; DTX and CN must not skip sequence numbers" % (name, seq_delta))
+            jumps.append((ts_delta, packet))
+        previous = packet
+    for segment in segments:
+        hold = segment.get("hold_slots", 1)
+        if segment.get("type", "media") == "media" and hold > 1:
+            want = hold * segment["timestamp_step"]
+            if not any(delta == want for delta, _packet in jumps):
+                return fail("%s has no timestamp jump of %s with a consecutive sequence number" % (name, want))
+        if segment.get("payload") == "opus_dtx":
+            short = [packet for packet in rtp if len(packet["payload"]) == segment["payload_bytes"]]
+            if len(short) < segment["count"]:
+                return fail("%s DTX packets are not the short ones" % name)
+            if any(opus_lbrr(packet["payload"]) for packet in short):
+                return fail("%s DTX packet has the LBRR flag" % name)
+        if segment.get("payload") == "cn":
+            noise = [packet for packet in rtp if packet["pt"] == segment["payload_type"]]
+            if len(noise) != segment["count"]:
+                return fail("%s comfort-noise packet count is %s" % (name, len(noise)))
+            for packet in noise:
+                if packet["payload"] != bytes((segment["level"],)):
+                    return fail("%s comfort noise payload is not the level byte" % name)
+        if segment.get("type") == "telephone-event":
+            status = check_dtmf(name, segment, rtp)
+            if status:
+                return status
+    return 0
+
+
+def check_fec(name, stream, rtp):
+    drops = set(stream.get("drop", []))
+    if not drops:
+        return fail("%s FEC scenario has no loss for the following frame to repair" % name)
+    by_seq = {packet["seq"]: packet for packet in rtp}
+    for index in sorted(drops):
+        if (index + 1) in drops or index + 1 >= stream["packets"]:
+            continue
+        follower = by_seq.get((stream["seq_start"] + index + 1) & 0xFFFF)
+        if follower is None or not opus_lbrr(follower["payload"]):
+            return fail("%s packet after dropped index %s does not carry Opus LBRR" % (name, index))
+    for packet in rtp:
+        index = (packet["seq"] - stream["seq_start"]) & 0xFFFF
+        if opus_lbrr(packet["payload"]) != ((index - 1) in drops):
+            return fail("%s LBRR bit does not follow the dropped packet at sequence %s" % (name, packet["seq"]))
+    return 0
+
+
+def check_dtmf(name, segment, rtp):
+    events = [packet for packet in rtp if packet["pt"] == segment["payload_type"]]
+    want = segment["updates"] + segment["end_repeats"]
+    if len(events) != want:
+        return fail("%s telephone-event packet count is %s, want %s" % (name, len(events), want))
+    if not events[0]["marker"] or any(packet["marker"] for packet in events[1:]):
+        return fail("%s telephone-event marker bit is only the start of the event" % name)
+    if any(packet["timestamp"] != events[0]["timestamp"] for packet in events):
+        return fail("%s telephone-event packets do not share the event timestamp" % name)
+    step = segment["timestamp_step"]
+    for index, packet in enumerate(events[:segment["updates"]]):
+        fields = telephone_fields(packet["payload"])
+        duration = (index + 1) * step
+        if fields is None or fields["end"] or fields["reserved"] or fields["event"] != segment["event"]:
+            return fail("%s telephone-event update %s is not a growing event" % (name, index))
+        if fields["volume"] != segment["volume"] or fields["duration"] != duration:
+            return fail("%s telephone-event update %s duration is %s" % (name, index, fields["duration"]))
+    final = segment["updates"] * step
+    for packet in events[segment["updates"]:]:
+        fields = telephone_fields(packet["payload"])
+        if fields is None or not fields["end"] or fields["duration"] != final or fields["reserved"]:
+            return fail("%s end-of-event packet is not the final duration with E set" % name)
+    last = rtp.index(events[-1])
+    if last + 1 < len(rtp):
+        resumed = rtp[last + 1]
+        if resumed["timestamp"] != (events[0]["timestamp"] + final) & 0xFFFFFFFF:
+            return fail("%s media after the digit does not start at the end of the event" % name)
+    return 0
 
 
 def check_sender_reports(name, scenario, pcap):
@@ -214,6 +425,16 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         status = check_sender_reports(name, document, library["pcap"])
         if status:
             return status
+        media = iter_rtp(library["pcap"], scenario_pts(document))
+        if len(document["streams"]) == 1:
+            status = check_uniform_clock(name, document["streams"][0], media)
+            if status:
+                return status
+            status = check_schedule(name, document, media)
+            if status:
+                return status
+            if document["streams"][0].get("payload") == "opus_fec" and b"useinbandfec=1" not in library["sdp"]:
+                return fail("%s SDP does not offer useinbandfec=1" % name)
         committed_path = SCENARIOS / library["expected_name"]
         if not committed_path.is_file():
             return fail("missing committed expected file %s" % committed_path.name)

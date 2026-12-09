@@ -1,0 +1,22 @@
+{
+  "name": "pcma_clean",
+  "description": "Ten PCMA packets, 20 ms apart, sequence starting at 1000. Same shape as the PCMU scenario. No SDP in the capture, so payload type 8 is the static PCMA mapping. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 4,
+  "epoch_us": 1700000000000000,
+  "sdp": false,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "PCMA",
+      "clock_rate": 8000,
+      "payload_type": 8,
+      "packets": 10,
+      "ptime_us": 20000,
+      "timestamp_step": 160,
+      "payload_bytes": 160,
+      "seq_start": 1000,
+      "rtcp_sr": false
+    }
+  ]
+}

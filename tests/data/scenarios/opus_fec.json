@@ -1,0 +1,26 @@
+{
+  "name": "opus_fec",
+  "description": "Opus with useinbandfec=1 and three isolated losses. The packet after each loss carries the SILK LBRR flag for the missing frame. Detect still counts those three packets as wire loss; in-band recovery is not a detect metric. One RTCP sender report follows the stream. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 7,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 16,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "payload": "opus_fec",
+      "fmtp": "useinbandfec=1",
+      "seq_start": 1000,
+      "drop": [3, 8, 13],
+      "rtcp_sr": true
+    }
+  ]
+}

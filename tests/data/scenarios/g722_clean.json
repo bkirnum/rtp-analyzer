@@ -1,0 +1,22 @@
+{
+  "name": "g722_clean",
+  "description": "Ten G.722 packets at 20 ms. G.722 samples audio at 16000 Hz, which is 320 samples in 20 ms, but the RTP clock is 8000 Hz, so the timestamp advances by 160 and the payload is the 160-byte 64 kbit/s frame. No SDP: payload type 9 is the static G722/8000 mapping. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 5,
+  "epoch_us": 1700000000000000,
+  "sdp": false,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "G722",
+      "clock_rate": 8000,
+      "payload_type": 9,
+      "packets": 10,
+      "ptime_us": 20000,
+      "timestamp_step": 160,
+      "payload_bytes": 160,
+      "seq_start": 1000,
+      "rtcp_sr": false
+    }
+  ]
+}
