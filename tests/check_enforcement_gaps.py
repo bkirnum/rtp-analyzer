@@ -6,8 +6,10 @@ The hygiene fix scans SIP and SDP text only, skips binary RTP and RTCP,
 and still checks every IP header against RFC 5737 and RFC 3849.
 
 A manifest port written as a whole number inside a list or a tuple has to
-fail. A longer number that only contains those digits has to pass. The fix
-is to read ports from tests/data/synthetic_call.json.
+fail. A longer number that only contains those digits has to pass. The same
+port after a colon and whitespace has to fail, except in
+tests/data/scenarios/*.expected.json. The fix is to read ports from
+tests/data/synthetic_call.json.
 """
 
 import importlib.util
@@ -247,14 +249,16 @@ def forms(first, second):
     return "PORTS = %s\nRTCP = %s\n" % (list(first), tuple(second))
 
 
-def run_manifest(body):
+def run_manifest(body, relative="tests/listed_ports.py"):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         dest = root / "tests" / "data" / "synthetic_call.json"
         dest.parent.mkdir(parents=True)
         source = ROOT / "tests" / "data" / "synthetic_call.json"
         dest.write_bytes(source.read_bytes())
-        (root / "tests" / "listed_ports.py").write_text(body, encoding="utf-8")
+        planted = root / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text(body, encoding="utf-8")
         return subprocess.run(
             [sys.executable, str(ROOT / "tests" / "check_synthetic_call_manifest.py"), str(root)],
             check=False,
@@ -314,6 +318,71 @@ def check_ports():
             "an assigned port or a host:port was accepted. "
             "The fix is to keep those matches and %s\n%s" % (MANIFEST_FIX, still.stderr)
         )
+    return check_spaced(audio[0], rtcp[0])
+
+
+def check_spaced(audio, rtcp):
+    spaced = '{\n  "dst_port": %d,\n  "src_port": %d\n}\n' % (audio, rtcp)
+    bad = run_manifest(spaced, "tests/spaced_ports.json")
+    if bad.returncode == 0:
+        return fail(
+            "a port in the spaced JSON form was accepted (%s). "
+            "The fix is to match optional whitespace after the colon. %s"
+            % (" ".join(spaced.splitlines()), MANIFEST_FIX)
+        )
+    if MANIFEST_FIX not in bad.stderr:
+        return fail("the manifest failure did not name the fix. " + MANIFEST_FIX + "\n" + bad.stderr)
+    for port in (audio, rtcp):
+        if ("ports %d" % port) not in bad.stderr:
+            return fail(
+                "port %d in the spaced JSON form was not reported. "
+                "The fix is to match optional whitespace after the colon. %s\n%s"
+                % (port, MANIFEST_FIX, bad.stderr)
+            )
+    exempt = run_manifest(spaced, "tests/data/scenarios/spaced.expected.json")
+    if exempt.returncode != 0:
+        return fail(
+            "tests/data/scenarios/*.expected.json was scanned. "
+            "Those files are regenerated and compared byte for byte by tests/check_scenarios.py.\n%s"
+            % exempt.stderr
+        )
+    other = run_manifest(spaced, "tests/data/scenarios/spaced.json")
+    if other.returncode == 0 or MANIFEST_FIX not in other.stderr:
+        return fail(
+            "a scenario file that is not *.expected.json was exempt. "
+            "The fix is to exempt only those expected files. %s\n%s"
+            % (MANIFEST_FIX, other.stderr)
+        )
+    longer = '{\n  "dst_port": %d,\n  "extra": 181920\n}\n' % int("%d0" % audio)
+    quiet = run_manifest(longer, "tests/longer_spaced.json")
+    if quiet.returncode != 0:
+        return fail(
+            "a longer number in the spaced JSON form was reported (%s). "
+            "The fix is word-boundary matching so 181920 does not count.\n%s"
+            % (" ".join(longer.splitlines()), quiet.stderr)
+        )
+    folder = ROOT / "tests" / "data" / "scenarios"
+    committed = sorted(folder.glob("*.expected.json"))
+    if not committed:
+        return fail(
+            "no committed tests/data/scenarios/*.expected.json. "
+            "The fix is to keep those files, which tests/check_scenarios.py compares byte for byte."
+        )
+    for path in committed:
+        text = path.read_text(encoding="utf-8")
+        kept = run_manifest(text, "tests/data/scenarios/" + path.name)
+        if kept.returncode != 0:
+            return fail(
+                "%s was flagged. It is exempt because tests/check_scenarios.py "
+                "regenerates it and compares the bytes.\n%s" % (path.name, kept.stderr)
+            )
+        leaked = run_manifest(text, "tests/" + path.name)
+        if leaked.returncode == 0 or MANIFEST_FIX not in leaked.stderr or "ports " not in leaked.stderr:
+            return fail(
+                "%s passed outside tests/data/scenarios/. "
+                "The exemption is why the committed copy passes. %s\n%s"
+                % (path.name, MANIFEST_FIX, leaked.stderr)
+            )
     return 0
 
 

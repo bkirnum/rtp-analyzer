@@ -8,8 +8,11 @@ CMake, docs, and web read the manifest. A second copy is how
 check_process.py and the engine workflow drifted from the generator. Read
 tests/data/synthetic_call.json (or tests/data/synthetic_call_manifest.py)
 instead of pasting the values. A port also counts as a whole number inside
-a list or tuple of integers. A longer number that only contains those
-digits does not.
+a list or tuple of integers, and after a colon with optional whitespace.
+A longer number that only contains those digits does not.
+tests/data/scenarios/*.expected.json is exempt: those files are regenerated
+and compared byte for byte by tests/check_scenarios.py, so drift there is
+already caught.
 """
 
 import json
@@ -66,13 +69,14 @@ def take(node, prefix, banned, ports):
 def port_pattern(port):
     """Match one hard-coded manifest port.
 
-    Quoted, assigned, or host:port. Also a whole number in a list or tuple
-    of integers. A word boundary keeps a longer number from matching. The
-    brackets have to contain only integers, so a call argument equal to a
-    port is left alone.
+    Quoted, assigned, or host:port. Whitespace after the colon counts, so
+    the spaced JSON form matches too. Also a whole number in a list or
+    tuple of integers. A word boundary keeps a longer number from matching.
+    The brackets have to contain only integers, so a call argument equal
+    to a port is left alone.
     """
     return re.compile(
-        rf'(?:"{port}"|\'{port}\'|=\s*{port}\b|:{port}\b|'
+        rf'(?:"{port}"|\'{port}\'|=\s*{port}\b|:\s*{port}\b|'
         rf'[\[\(](?:\s*\d+\s*,)*\s*{port}\b\s*(?:,\s*\d+\s*)*,?\s*[\]\)])'
     )
 
@@ -129,6 +133,12 @@ def main() -> int:
             continue
         relative = path.relative_to(root).as_posix()
         if relative == MANIFEST.as_posix() or path.suffix == ".pcap":
+            continue
+        # tests/data/scenarios/*.expected.json is regenerated and compared
+        # byte for byte by tests/check_scenarios.py, so drift there is already caught.
+        prefix = "tests/data/scenarios/"
+        name = relative[len(prefix):] if relative.startswith(prefix) else ""
+        if name.endswith(".expected.json") and "/" not in name:
             continue
         if path.suffix.lower() not in TEXT_SUFFIXES and path.name != "CMakeLists.txt":
             continue
