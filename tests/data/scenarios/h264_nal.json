@@ -1,0 +1,29 @@
+{
+  "name": "h264_nal",
+  "description": "H.264 at a 90 kHz clock, 25 fps, packetization-mode 1. The IDR access unit is a STAP-A of SPS and PPS followed by FU-A fragments of the IDR slice, with the start bit on the first fragment and the end bit on the last. Later pictures are one single NAL type 1 each. The marker bit is the last packet of the access unit. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 14,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "video",
+      "media": "video",
+      "codec": "H264",
+      "clock_rate": 90000,
+      "payload_type": 102,
+      "fmtp": "packetization-mode=1",
+      "seq_start": 4000,
+      "payload": "h264",
+      "frame_us": 40000,
+      "timestamp_step": 3600,
+      "max_packet_bytes": 300,
+      "frames": [
+        {"kind": "idr", "bytes": 700},
+        {"kind": "single", "bytes": 40},
+        {"kind": "single", "bytes": 48},
+        {"kind": "single", "bytes": 36},
+        {"kind": "single", "bytes": 44}
+      ]
+    }
+  ]
+}

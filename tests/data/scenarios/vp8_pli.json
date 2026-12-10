@@ -1,0 +1,37 @@
+{
+  "name": "vp8_pli",
+  "description": "VP8 at a 90 kHz clock, 25 fps. One delta picture is dropped, so the sequence has a gap and the timestamp jumps by two frame periods. The receiver then sends one PSFB PLI (FMT 1) on the reverse RTCP path. The next picture is a key frame split across packets that share one RTP timestamp and are spaced a millisecond apart, so the RFC 3550 packet jitter moves while the frame clock does not. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 16,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "video",
+      "media": "video",
+      "codec": "VP8",
+      "clock_rate": 90000,
+      "payload_type": 96,
+      "seq_start": 1000,
+      "payload": "vp8",
+      "picture_id_start": 4,
+      "width": 640,
+      "height": 360,
+      "frame_us": 40000,
+      "timestamp_step": 3600,
+      "max_packet_bytes": 300,
+      "drop_frames": [3],
+      "pli": {
+        "after_frame": 3,
+        "delay_us": 5000,
+        "sender_ssrc": 184549553
+      },
+      "frames": [
+        {"kind": "key", "bytes": 500},
+        {"kind": "delta", "bytes": 80},
+        {"kind": "delta", "bytes": 80},
+        {"kind": "delta", "bytes": 80},
+        {"kind": "key", "bytes": 700, "gap_us": 1000}
+      ]
+    }
+  ]
+}

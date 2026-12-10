@@ -1,0 +1,45 @@
+{
+  "name": "vp9_svc",
+  "description": "VP9 SVC at a 90 kHz clock, 25 fps, one non-flexible mode for every layer. Two spatial layers share each picture's RTP timestamp and 15-bit PictureID. Temporal layers 0 and 1 alternate, and every descriptor carries TL0PICIDX. The enhancement layer sets D, so the base layer clears Z; the enhancement sets Z because no higher spatial layer references it. The first base packet carries the scalability structure: both frame sizes and an L1T2 picture group. B marks the start of a layer and E marks the end. The RTP marker bit is only the last packet of the higher spatial layer. The base key frame is split across packets. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 12,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "video",
+      "media": "video",
+      "codec": "VP9",
+      "clock_rate": 90000,
+      "payload_type": 98,
+      "seq_start": 2000,
+      "payload": "vp9",
+      "picture_id_start": 20,
+      "width": 320,
+      "height": 180,
+      "spatial_sizes": [[320, 180], [640, 360]],
+      "frame_us": 40000,
+      "timestamp_step": 3600,
+      "max_packet_bytes": 300,
+      "frames": [
+        {
+          "layers": [
+            {"kind": "key", "bytes": 500, "spatial": 0, "temporal": 0, "ss": true},
+            {"kind": "delta", "bytes": 200, "spatial": 1, "temporal": 0}
+          ]
+        },
+        {
+          "layers": [
+            {"kind": "delta", "bytes": 100, "spatial": 0, "temporal": 1},
+            {"kind": "delta", "bytes": 120, "spatial": 1, "temporal": 1}
+          ]
+        },
+        {
+          "layers": [
+            {"kind": "delta", "bytes": 140, "spatial": 0, "temporal": 0},
+            {"kind": "delta", "bytes": 160, "spatial": 1, "temporal": 0}
+          ]
+        }
+      ]
+    }
+  ]
+}

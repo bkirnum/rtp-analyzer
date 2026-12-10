@@ -1,0 +1,28 @@
+{
+  "name": "av1_obu",
+  "description": "AV1 at a 90 kHz clock, 25 fps. The key frame aggregates a sequence-header OBU and a frame OBU: the aggregation header sets N and W to 2, the sequence header has a one-byte leb128 length, and Y stays set while the frame OBU continues. Continuation packets set Z and do not repeat the OBU header. Delta frames are one OBU each, with W set to 1 and N clear. The marker bit is the last packet of the frame. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 13,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "video",
+      "media": "video",
+      "codec": "AV1",
+      "clock_rate": 90000,
+      "payload_type": 45,
+      "seq_start": 3000,
+      "payload": "av1",
+      "frame_us": 40000,
+      "timestamp_step": 3600,
+      "max_packet_bytes": 300,
+      "frames": [
+        {"kind": "key", "bytes": 600},
+        {"kind": "delta", "bytes": 80},
+        {"kind": "delta", "bytes": 80},
+        {"kind": "delta", "bytes": 90},
+        {"kind": "delta", "bytes": 70}
+      ]
+    }
+  ]
+}

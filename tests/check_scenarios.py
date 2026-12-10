@@ -138,6 +138,34 @@ def writer_checks(writer):
     ended = writer.telephone_event(5, True, 10, 640)
     if tone != bytes((5, 10, 0, 160)) or ended != bytes((5, 0x8A, 2, 128)):
         return fail("telephone-event payload is not event, E/R/volume, duration")
+    vp8 = writer.vp8_packets(1, True, b"\x11", 320, 180, 1200)
+    if len(vp8) != 1 or vp8[0][:4] != bytes((0x90, 0x80, 0x80, 0x01)):
+        return fail("VP8 descriptor did not set X, S, and a 15-bit PictureID")
+    if vp8[0][4:12] != bytes((0x30, 0x00, 0x00, 0x9D, 0x01, 0x2A, 0x40, 0x01)):
+        return fail("VP8 key frame tag or start code is wrong")
+    split = writer.vp8_packets(7, False, b"\xab" * 50, 320, 180, 40)
+    if len(split) < 2 or split[0][0] & 0x10 == 0 or split[1][0] & 0x10:
+        return fail("VP8 continuation packet kept the start bit")
+    vp9 = writer.vp9_descriptor(
+        4, False, False, True, True, False, False,
+        1, 0, True, True, 3, None, (), (),
+    )
+    if vp9[0] != 0xAC:
+        return fail("VP9 descriptor bits are not I, L, B, E")
+    av1 = writer.av1_packets(True, b"\x22" * 40, 24)
+    if len(av1) < 2 or av1[0][0] != 0x68 or (av1[1][0] & 0x80) == 0 or av1[-1][0] & 0x40:
+        return fail("AV1 aggregation header did not fragment the frame OBU")
+    if av1[0][1:3] != bytes((len(writer.AV1_SEQUENCE_OBU), 0x08)):
+        return fail("AV1 sequence header OBU was not length-prefixed")
+    stap = writer.h264_stap_a((writer.H264_SPS, writer.H264_PPS))
+    if stap[0] != 0x78 or stap[1:3] != struct.pack(">H", len(writer.H264_SPS)) or stap[3] != 0x67:
+        return fail("H.264 STAP-A did not carry the SPS")
+    fus = writer.h264_fu_a(b"\x44" * 20, 10)
+    if len(fus) < 2 or fus[0][:2] != bytes((0x7C, 0x85)) or fus[-1][1] & 0x40 == 0 or fus[0][1] & 0x40:
+        return fail("H.264 FU-A did not split the IDR slice")
+    pli = writer.rtcp_pli(2, 3)
+    if pli != struct.pack(">BBHII", 0x81, 206, 2, 2, 3):
+        return fail("PLI is not a 12-byte PSFB FMT 1 packet")
     one = writer.classic_pcap([(1_700_000_000_000_000, frame)])
     two = writer.classic_pcap([(1_700_000_000_000_000, frame)])
     if one != two or not one.startswith(writer.PCAP_HEADER):
@@ -171,7 +199,7 @@ def iter_rtp(blob, payload_types):
     offset = 24
     found = []
     while offset + 16 <= len(blob):
-        _sec, _usec, included, _orig = struct.unpack_from("<IIII", blob, offset)
+        sec, usec, included, _orig = struct.unpack_from("<IIII", blob, offset)
         offset += 16
         frame = blob[offset:offset + included]
         offset += included
@@ -191,13 +219,19 @@ def iter_rtp(blob, payload_types):
         pt = payload[1] & 0x7F
         if pt not in payload_types:
             continue
-        seq, timestamp = struct.unpack_from(">HI", payload, 2)
+        seq, timestamp, ssrc = struct.unpack_from(">HII", payload, 2)
         found.append({
             "seq": seq,
             "timestamp": timestamp,
+            "ssrc": ssrc,
+            "ts_us": sec * 1_000_000 + usec,
             "pt": pt,
             "marker": bool(payload[1] & 0x80),
             "payload": payload[12:],
+            "src_ip": ".".join(str(byte) for byte in frame[26:30]),
+            "dst_ip": ".".join(str(byte) for byte in frame[30:34]),
+            "src_port": struct.unpack_from(">H", udp, 0)[0],
+            "dst_port": struct.unpack_from(">H", udp, 2)[0],
         })
     return found
 
@@ -357,6 +391,519 @@ def check_dtmf(name, segment, rtp):
     return 0
 
 
+def picture_layers(frame):
+    if "layers" in frame:
+        return frame["layers"]
+    return [frame]
+
+
+def groups_by_timestamp(rows):
+    groups = []
+    for packet in rows:
+        if groups and groups[-1][0]["timestamp"] == packet["timestamp"]:
+            groups[-1].append(packet)
+        else:
+            groups.append([packet])
+    return groups
+
+
+def sequence_has_gap(rows):
+    seqs = [packet["seq"] for packet in rows]
+    return any((nxt - prev) & 0xFFFF != 1 for prev, nxt in zip(seqs, seqs[1:]))
+
+
+def sent_picture_ids(stream):
+    dropped = set(stream.get("drop_frames", []))
+    found = []
+    picture_id = stream.get("picture_id_start", 0)
+    for index, frame in enumerate(stream["frames"]):
+        if index not in dropped:
+            found.append((picture_id, picture_layers(frame)))
+        picture_id += 1
+    return found
+
+
+def manifest_streams(name, scenario):
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    entry = manifest["scenarios"][name]
+    bound = []
+    for stream in scenario["streams"]:
+        parts = entry["keys"][stream["key"]].split("|")
+        src_ip, src_port = parts[1].rsplit(":", 1)
+        dst_ip, dst_port = parts[2].rsplit(":", 1)
+        bound.append({
+            "stream": stream,
+            "ssrc": int(parts[3], 16),
+            "src_ip": src_ip,
+            "dst_ip": dst_ip,
+            "src_port": int(src_port),
+            "dst_port": int(dst_port),
+            "rtcp": entry["ports"].get("rtcp"),
+        })
+    return bound
+
+
+def parse_vp8(payload):
+    if not payload:
+        return None
+    first = payload[0]
+    offset = 1
+    picture_id = None
+    if first & 0x80:
+        if len(payload) < 2:
+            return None
+        extended = payload[1]
+        offset = 2
+        if extended & 0x80:
+            if len(payload) <= offset:
+                return None
+            picture_id = payload[offset] & 0x7F
+            more = payload[offset] >> 7
+            offset += 1
+            if more:
+                if len(payload) <= offset:
+                    return None
+                picture_id = (picture_id << 8) | payload[offset]
+                offset += 1
+        if extended & 0x40:
+            offset += 1
+        if extended & 0x30:
+            offset += 1
+    keyframe = None
+    start_code = None
+    width = None
+    height = None
+    if (first & 0x10) and (first & 0x07) == 0 and len(payload) >= offset + 3:
+        keyframe = (payload[offset] & 0x01) == 0
+        offset += 3
+        if keyframe and len(payload) >= offset + 7:
+            start_code = payload[offset:offset + 3]
+            width, height = struct.unpack_from("<HH", payload, offset + 3)
+            width &= 0x3FFF
+            height &= 0x3FFF
+    return {
+        "s": bool(first & 0x10),
+        "picture_id": picture_id,
+        "keyframe": keyframe,
+        "start_code": start_code,
+        "width": width,
+        "height": height,
+    }
+
+
+def parse_vp9(payload):
+    if not payload:
+        return None
+    first = payload[0]
+    i_bit = (first >> 7) & 1
+    p_bit = (first >> 6) & 1
+    l_bit = (first >> 5) & 1
+    f_bit = (first >> 4) & 1
+    b_bit = (first >> 3) & 1
+    e_bit = (first >> 2) & 1
+    v_bit = (first >> 1) & 1
+    offset = 1
+    picture_id = None
+    if i_bit:
+        if len(payload) <= offset:
+            return None
+        picture_id = payload[offset] & 0x7F
+        more = payload[offset] >> 7
+        offset += 1
+        if more:
+            if len(payload) <= offset:
+                return None
+            picture_id = (picture_id << 8) | payload[offset]
+            offset += 1
+    spatial = temporal = None
+    if l_bit:
+        if len(payload) <= offset:
+            return None
+        layer = payload[offset]
+        offset += 1
+        temporal = layer >> 5
+        spatial = (layer >> 1) & 0x07
+        if f_bit and p_bit:
+            while True:
+                if len(payload) <= offset:
+                    return None
+                reference = payload[offset]
+                offset += 1
+                if (reference & 1) == 0:
+                    break
+        elif not f_bit:
+            offset += 1
+    widths = None
+    if v_bit:
+        if len(payload) <= offset:
+            return None
+        structure = payload[offset]
+        offset += 1
+        n_s = structure >> 5
+        y_bit = (structure >> 4) & 1
+        g_bit = (structure >> 3) & 1
+        widths = []
+        if y_bit:
+            for _index in range(n_s + 1):
+                if len(payload) < offset + 4:
+                    return None
+                width, height = struct.unpack_from(">HH", payload, offset)
+                offset += 4
+                widths.append((width, height))
+        if g_bit:
+            if len(payload) <= offset:
+                return None
+            n_g = payload[offset]
+            offset += 1
+            for _index in range(n_g):
+                if len(payload) <= offset:
+                    return None
+                references = (payload[offset] >> 2) & 0x03
+                offset += 1 + references
+                if len(payload) < offset:
+                    return None
+    return {
+        "p": p_bit,
+        "f": f_bit,
+        "b": b_bit,
+        "e": e_bit,
+        "z": first & 1,
+        "picture_id": picture_id,
+        "spatial": spatial,
+        "temporal": temporal,
+        "widths": widths,
+    }
+
+
+def parse_av1(payload):
+    if not payload:
+        return None
+    header = payload[0]
+    return {
+        "z": (header >> 7) & 1,
+        "y": (header >> 6) & 1,
+        "w": (header >> 4) & 3,
+        "n": (header >> 3) & 1,
+        "reserved": header & 0x07,
+    }
+
+
+def parse_h264(payload):
+    if not payload:
+        return None
+    nal = payload[0] & 0x1F
+    info = {"nal": nal, "fu": None, "stap": []}
+    if nal == 28:
+        if len(payload) < 2:
+            return None
+        info["fu"] = {
+            "s": bool(payload[1] & 0x80),
+            "e": bool(payload[1] & 0x40),
+            "type": payload[1] & 0x1F,
+        }
+    elif nal == 24:
+        offset = 1
+        while offset + 2 <= len(payload):
+            size = struct.unpack_from(">H", payload, offset)[0]
+            offset += 2
+            if size < 1 or offset + size > len(payload):
+                return None
+            info["stap"].append(payload[offset] & 0x1F)
+            offset += size
+        if offset != len(payload):
+            return None
+    return info
+
+
+def check_vp8(name, stream, rows):
+    groups = groups_by_timestamp(rows)
+    expected = sent_picture_ids(stream)
+    if len(groups) != len(expected):
+        return fail("%s VP8 picture count is %s, want %s" % (name, len(groups), len(expected)))
+    saw_key = False
+    saw_delta = False
+    saw_split = False
+    for group, (picture_id, _layers) in zip(groups, expected):
+        if len(group) > 1:
+            saw_split = True
+        if not group[-1]["marker"] or any(packet["marker"] for packet in group[:-1]):
+            return fail("%s VP8 marker bit is not the last packet of the frame" % name)
+        for index, packet in enumerate(group):
+            parsed = parse_vp8(packet["payload"])
+            if parsed is None or parsed["picture_id"] != picture_id:
+                return fail("%s VP8 PictureID is not %s" % (name, picture_id))
+            if parsed["s"] != (index == 0):
+                return fail("%s VP8 start bit does not mark the first packet of the frame" % name)
+            if index == 0:
+                if parsed["keyframe"] is None:
+                    return fail("%s VP8 frame is missing the payload header" % name)
+                if parsed["keyframe"]:
+                    saw_key = True
+                    if parsed["start_code"] != b"\x9d\x01\x2a":
+                        return fail("%s VP8 key frame is missing the start code" % name)
+                    if parsed["width"] != stream["width"] or parsed["height"] != stream["height"]:
+                        return fail("%s VP8 key frame size is %sx%s" % (name, parsed["width"], parsed["height"]))
+                else:
+                    saw_delta = True
+    if not saw_key or not saw_delta or not saw_split:
+        return fail("%s VP8 capture needs a split key frame and a delta frame" % name)
+    if stream.get("drop_frames") and not sequence_has_gap(rows):
+        return fail("%s dropped picture did not leave a sequence gap" % name)
+    return 0
+
+
+def check_vp9(name, stream, rows):
+    expected = sent_picture_ids(stream)
+    parsed = []
+    for packet in rows:
+        desc = parse_vp9(packet["payload"])
+        if desc is None or desc["picture_id"] is None:
+            return fail("%s VP9 descriptor is truncated" % name)
+        parsed.append((packet, desc))
+    cursor = 0
+    saw_flex = False
+    saw_fixed = False
+    saw_split = False
+    saw_ss = False
+    spatial = set()
+    temporal = set()
+    for picture_id, layers in expected:
+        picture_timestamp = None
+        highest = max(layer.get("spatial", 0) for layer in layers)
+        for layer in layers:
+            if cursor >= len(parsed):
+                return fail("%s VP9 ran out of packets" % name)
+            start = cursor
+            while True:
+                if cursor >= len(parsed):
+                    return fail("%s VP9 layer does not end" % name)
+                packet, desc = parsed[cursor]
+                if picture_timestamp is None:
+                    picture_timestamp = packet["timestamp"]
+                elif packet["timestamp"] != picture_timestamp:
+                    return fail("%s VP9 spatial layers of one picture do not share a timestamp" % name)
+                if desc["picture_id"] != picture_id or desc["spatial"] != layer["spatial"] or desc["temporal"] != layer["temporal"]:
+                    return fail("%s VP9 layer index or PictureID does not follow the picture" % name)
+                if desc["f"] != bool(layer.get("flexible", False)) or desc["p"] != (layer["kind"] == "delta"):
+                    return fail("%s VP9 mode bit does not follow the layer" % name)
+                non_ref = not any(
+                    other.get("spatial", 0) > layer.get("spatial", 0)
+                    and (other["depends"] if "depends" in other else other.get("spatial", 0) > 0)
+                    for other in layers
+                )
+                if desc["z"] != non_ref:
+                    return fail("%s VP9 Z bit does not follow spatial dependency" % name)
+                if desc["b"] != (cursor == start):
+                    return fail("%s VP9 B bit is not the start of the layer" % name)
+                # M is the last packet of the highest spatial layer, not every E.
+                if bool(packet["marker"]) != (bool(desc["e"]) and layer.get("spatial", 0) == highest):
+                    return fail("%s VP9 marker bit is not the last packet of the picture" % name)
+                spatial.add(desc["spatial"])
+                temporal.add(desc["temporal"])
+                saw_flex = saw_flex or bool(desc["f"])
+                saw_fixed = saw_fixed or not desc["f"]
+                if layer.get("ss") and cursor == start:
+                    want = [tuple(pair) for pair in stream["spatial_sizes"]]
+                    if desc["widths"] != want:
+                        saw_ss = False
+                        return fail("%s VP9 scalability structure sizes are %s" % (name, desc["widths"]))
+                    saw_ss = True
+                cursor += 1
+                if desc["e"]:
+                    break
+            if cursor - start > 1:
+                saw_split = True
+    if cursor != len(parsed):
+        return fail("%s VP9 has packets outside the pictures" % name)
+    if saw_flex and saw_fixed:
+        return fail("%s VP9 flexible mode changes inside the stream" % name)
+    if not saw_split or not saw_ss or len(spatial) < 2 or len(temporal) < 2:
+        return fail("%s VP9 capture is missing a spatial layer, a temporal layer, or a split frame" % name)
+    return 0
+
+
+def check_av1(name, stream, rows):
+    groups = groups_by_timestamp(rows)
+    expected = sent_picture_ids(stream)
+    if len(groups) != len(expected):
+        return fail("%s AV1 picture count is %s, want %s" % (name, len(groups), len(expected)))
+    saw_split = False
+    saw_key = False
+    saw_delta = False
+    for group, (_picture_id, layers) in zip(groups, expected):
+        layer = layers[0]
+        if len(group) > 1:
+            saw_split = True
+        for index, packet in enumerate(group):
+            desc = parse_av1(packet["payload"])
+            last = index == len(group) - 1
+            if desc is None or desc["reserved"]:
+                return fail("%s AV1 aggregation header reserved bits are set" % name)
+            if desc["z"] != (index > 0) or desc["y"] != (0 if last else 1):
+                return fail("%s AV1 Z/Y bits do not follow the OBU fragment" % name)
+            if bool(packet["marker"]) != last:
+                return fail("%s AV1 marker bit is not the last packet of the frame" % name)
+            if layer["kind"] == "key":
+                saw_key = True
+                if desc["n"] != (index == 0) or desc["w"] != (2 if index == 0 else 1):
+                    return fail("%s AV1 key frame did not aggregate the sequence header" % name)
+            else:
+                saw_delta = True
+                if desc["n"] or desc["w"] != 1:
+                    return fail("%s AV1 delta frame aggregation header is wrong" % name)
+    if not saw_key or not saw_delta or not saw_split:
+        return fail("%s AV1 capture needs a fragmented key frame and a delta frame" % name)
+    return 0
+
+
+def check_h264(name, stream, rows, sdp):
+    if b"packetization-mode=1" not in sdp:
+        return fail("%s SDP does not offer packetization-mode=1" % name)
+    groups = groups_by_timestamp(rows)
+    expected = sent_picture_ids(stream)
+    if len(groups) != len(expected):
+        return fail("%s H.264 picture count is %s, want %s" % (name, len(groups), len(expected)))
+    saw_idr = False
+    saw_single = False
+    for group, (_picture_id, layers) in zip(groups, expected):
+        layer = layers[0]
+        if not group[-1]["marker"] or any(packet["marker"] for packet in group[:-1]):
+            return fail("%s H.264 marker bit is not the last packet of the access unit" % name)
+        parsed = [parse_h264(packet["payload"]) for packet in group]
+        if any(item is None for item in parsed):
+            return fail("%s H.264 payload is truncated" % name)
+        if layer["kind"] == "single":
+            saw_single = True
+            if len(parsed) != 1 or parsed[0]["nal"] != 1:
+                return fail("%s single NAL is not one type-1 packet" % name)
+        else:
+            saw_idr = True
+            if parsed[0]["nal"] != 24 or parsed[0]["stap"] != [7, 8]:
+                return fail("%s IDR access unit does not start with STAP-A SPS and PPS" % name)
+            fus = parsed[1:]
+            if len(fus) < 2 or any(item["fu"] is None or item["fu"]["type"] != 5 for item in fus):
+                return fail("%s IDR slice is not FU-A fragmented" % name)
+            if not fus[0]["fu"]["s"] or fus[0]["fu"]["e"] or not fus[-1]["fu"]["e"] or fus[-1]["fu"]["s"]:
+                return fail("%s FU-A start and end bits are wrong" % name)
+            if any(item["fu"]["s"] or item["fu"]["e"] for item in fus[1:-1]):
+                return fail("%s FU-A middle packet has a start or end bit" % name)
+    if not saw_idr or not saw_single:
+        return fail("%s H.264 capture needs an IDR access unit and a single NAL" % name)
+    return 0
+
+
+def iter_pli(blob):
+    offset = 24
+    found = []
+    while offset + 16 <= len(blob):
+        sec, usec, included, _orig = struct.unpack_from("<IIII", blob, offset)
+        offset += 16
+        frame = blob[offset:offset + included]
+        offset += included
+        if len(frame) < 42 or frame[12:14] != b"\x08\x00":
+            continue
+        ihl = (frame[14] & 0x0F) * 4
+        if len(frame) < 14 + ihl + 8 or frame[14 + 9] != 17:
+            continue
+        udp = frame[14 + ihl:]
+        if len(udp) < 8:
+            continue
+        payload = udp[8:struct.unpack_from(">H", udp, 4)[0]]
+        if len(payload) < 12 or (payload[0] & 0xC0) != 0x80 or payload[1] != 206:
+            continue
+        sender, media = struct.unpack_from(">II", payload, 4)
+        found.append({
+            "fmt": payload[0] & 0x1F,
+            "length": struct.unpack_from(">H", payload, 2)[0],
+            "sender": sender,
+            "media": media,
+            "ts_us": sec * 1_000_000 + usec,
+            "src_ip": ".".join(str(byte) for byte in frame[26:30]),
+            "dst_ip": ".".join(str(byte) for byte in frame[30:34]),
+            "src_port": struct.unpack_from(">H", udp, 0)[0],
+            "dst_port": struct.unpack_from(">H", udp, 2)[0],
+        })
+    return found
+
+
+def check_pli_packet(name, item, rows, pcap):
+    stream = item["stream"]
+    found = iter_pli(pcap)
+    if len(found) != 1:
+        return fail("%s PLI count is %s" % (name, len(found)))
+    pli = found[0]
+    if pli["fmt"] != 1 or pli["length"] != 2:
+        return fail("%s PLI is not PSFB FMT 1" % name)
+    if pli["sender"] != stream["pli"]["sender_ssrc"] or pli["media"] != item["ssrc"]:
+        return fail("%s PLI SSRCs do not name the receiver and the media source" % name)
+    rtcp_src, rtcp_dst = item["rtcp"]
+    if (pli["src_ip"], pli["src_port"], pli["dst_ip"], pli["dst_port"]) != (
+        item["dst_ip"], rtcp_dst, item["src_ip"], rtcp_src,
+    ):
+        return fail("%s PLI is not the reverse RTCP path" % name)
+    before = [packet for packet in rows if packet["ts_us"] < pli["ts_us"]]
+    after = [packet for packet in rows if packet["ts_us"] > pli["ts_us"]]
+    if not before or not after:
+        return fail("%s PLI is not between media packets" % name)
+    if (after[0]["seq"] - before[-1]["seq"]) & 0xFFFF == 1:
+        return fail("%s PLI does not follow a loss" % name)
+    key = parse_vp8(after[0]["payload"])
+    if key is None or not key["keyframe"] or not key["s"]:
+        return fail("%s PLI is not followed by a key frame" % name)
+    return 0
+
+
+def check_video(name, scenario, media, pcap, sdp):
+    bound = manifest_streams(name, scenario)
+    widths = []
+    totals = []
+    video_lines = sdp.count(b"m=video ")
+    if len(bound) > 1 and video_lines != 1:
+        return fail("%s simulcast SDP has %s video m-lines" % (name, video_lines))
+    for item in bound:
+        stream = item["stream"]
+        rows = [packet for packet in media if packet["ssrc"] == item["ssrc"]]
+        if not rows:
+            return fail("%s produced no RTP" % name)
+        if any(packet["src_ip"] != item["src_ip"] or packet["dst_ip"] != item["dst_ip"] for packet in rows):
+            return fail("%s RTP addresses do not follow the manifest key" % name)
+        payload = stream["payload"]
+        if payload == "vp8":
+            status = check_vp8(name, stream, rows)
+            if status:
+                return status
+            for packet in rows:
+                parsed = parse_vp8(packet["payload"])
+                if parsed and parsed["keyframe"]:
+                    widths.append(parsed["width"])
+                    break
+            totals.append(sum(len(packet["payload"]) for packet in rows))
+        elif payload == "vp9":
+            status = check_vp9(name, stream, rows)
+            if status:
+                return status
+        elif payload == "av1":
+            status = check_av1(name, stream, rows)
+            if status:
+                return status
+        elif payload == "h264":
+            status = check_h264(name, stream, rows, sdp)
+            if status:
+                return status
+        else:
+            return fail("%s unknown video payload" % name)
+        if stream.get("pli"):
+            status = check_pli_packet(name, item, rows, pcap)
+            if status:
+                return status
+    if len(bound) > 1:
+        if len(set(widths)) != len(widths) or len(set(totals)) != len(totals):
+            return fail("%s simulcast streams do not differ in resolution and payload size" % name)
+    if any(stream["stream"].get("pli") for stream in bound) is False and iter_pli(pcap):
+        return fail("%s has a PLI without a pli scenario" % name)
+    return 0
+
+
 def check_sender_reports(name, scenario, pcap):
     expected = []
     for stream in scenario["streams"]:
@@ -426,7 +973,7 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         if status:
             return status
         media = iter_rtp(library["pcap"], scenario_pts(document))
-        if len(document["streams"]) == 1:
+        if len(document["streams"]) == 1 and "frames" not in document["streams"][0]:
             status = check_uniform_clock(name, document["streams"][0], media)
             if status:
                 return status
@@ -435,6 +982,10 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
                 return status
             if document["streams"][0].get("payload") == "opus_fec" and b"useinbandfec=1" not in library["sdp"]:
                 return fail("%s SDP does not offer useinbandfec=1" % name)
+        if any("frames" in stream for stream in document["streams"]):
+            status = check_video(name, document, media, library["pcap"], library["sdp"])
+            if status:
+                return status
         committed_path = SCENARIOS / library["expected_name"]
         if not committed_path.is_file():
             return fail("missing committed expected file %s" % committed_path.name)
@@ -468,6 +1019,64 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
     return 0
 
 
+def process_capture(rtp_process, pcap, pcap_name, stream_key):
+    """Run rtp_process on one generated capture. The key is read from the manifest."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        capture = root / pcap_name
+        capture.write_bytes(pcap)
+        selection = root / "select.json"
+        selection.write_text(json.dumps({"streams": [{"key": stream_key}]}), encoding="utf-8")
+        out = root / "out"
+        result = subprocess.run(
+            [str(rtp_process), "--select", str(selection), str(capture), "-o", str(out)],
+            check=False, capture_output=True, text=True,
+        )
+        csvs = [path for path in out.glob("*.csv") if path.name != "mitigation.csv"] if out.is_dir() else []
+        text = "\n".join(path.read_text(encoding="utf-8") for path in csvs)
+        return result.returncode, result.stderr or result.stdout, text
+
+
+def check_processed_video(rtp_process, gen):
+    """Locks the VP8 frame-size read and the AV1 null-buffer guard.
+
+    Without the descriptor length, vp8_clean is reported as a nonsense size.
+    Without the null guard, av1_obu crashes rtp_process.
+    """
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    vp8_spec = json.loads((SCENARIOS / "vp8_clean.json").read_text(encoding="utf-8"))
+    want_width = str(vp8_spec["streams"][0]["width"])
+    want_height = str(vp8_spec["streams"][0]["height"])
+    vp8 = gen.generate(SCENARIOS / "vp8_clean.json")
+    code, output, text = process_capture(
+        rtp_process, vp8["pcap"], vp8["pcap_name"], manifest["scenarios"]["vp8_clean"]["keys"]["video"],
+    )
+    if code != 0:
+        return fail("vp8_clean rtp_process failed: %s" % output.strip())
+    lines = text.splitlines()
+    if len(lines) < 2:
+        return fail("vp8_clean rtp_process wrote no video rows")
+    header = [cell.strip() for cell in lines[0].split(",")]
+    width_at = header.index("Width")
+    height_at = header.index("Height")
+    for line in lines[1:]:
+        cells = [cell.strip() for cell in line.split(",")]
+        if cells[width_at] != want_width or cells[height_at] != want_height:
+            return fail(
+                "vp8_clean frame size is %s x %s, want %s x %s"
+                % (cells[width_at], cells[height_at], want_width, want_height)
+            )
+    av1 = gen.generate(SCENARIOS / "av1_obu.json")
+    code, output, text = process_capture(
+        rtp_process, av1["pcap"], av1["pcap_name"], manifest["scenarios"]["av1_obu"]["keys"]["video"],
+    )
+    if code != 0:
+        return fail("av1_obu rtp_process failed: %s" % output.strip())
+    if len(text.splitlines()) < 2:
+        return fail("av1_obu rtp_process wrote no video rows")
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) not in (2, 3):
         print("usage: check_scenarios.py <rtp_detect> [rtp_detect.js]", file=sys.stderr)
@@ -498,6 +1107,15 @@ def main() -> int:
             return fail("%s: %s" % (name, error))
         if status:
             return status
+    process = Path(tool).with_name("rtp_process")
+    if not process.is_file():
+        return fail("%s is required next to %s for the VP8 size and AV1 process checks" % (process, tool))
+    try:
+        status = check_processed_video(process, gen)
+    except (RuntimeError, OSError, ValueError, json.JSONDecodeError) as error:
+        return fail("video process checks: %s" % error)
+    if status:
+        return status
     if wasm_js:
         print("scenario wasm detect matches")
     print("scenarios ok")

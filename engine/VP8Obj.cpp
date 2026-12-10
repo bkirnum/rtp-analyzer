@@ -133,6 +133,10 @@ void CVP8Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* da
     }
   }
 
+  // The descriptor is byte aligned. Width and height are read from the
+  // raw payload, so this has to skip every descriptor byte, not stay 0.
+  size_descriptor = static_cast<int>(bitstream.offset() >> 3);
+
   ///////////////////////////////////////////////////////////////////
   // VP8 Payload Header
   ///////////////////////////////////////////////////////////////////
@@ -188,9 +192,16 @@ void CVP8Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* da
 //      }
 //      if (packet_is_part_of_key_frame_)
 //      {
-      width_ = *(uint16_t*)(payload + size_descriptor + size_header + keyframe_header_size);
+      const size_t wh_offset = static_cast<size_t>(size_descriptor)
+          + static_cast<size_t>(size_header)
+          + static_cast<size_t>(keyframe_header_size);
+      // Little-endian width and height. A short packet must not read past the end.
+      if (wh_offset + 4 > payload_size) {
+        return;
+      }
+      width_ = static_cast<uint16_t>(payload[wh_offset] | (static_cast<unsigned>(payload[wh_offset + 1]) << 8));
       keyframe_header_size += 2;
-      height_ = *(uint16_t*)(payload + size_descriptor + size_header + keyframe_header_size);
+      height_ = static_cast<uint16_t>(payload[wh_offset + 2] | (static_cast<unsigned>(payload[wh_offset + 3]) << 8));
       keyframe_header_size += 2;
       horiz_scale = (width_ & 0xc000) >> 14;
       vert_scale = (height_ & 0xc000) >> 14;

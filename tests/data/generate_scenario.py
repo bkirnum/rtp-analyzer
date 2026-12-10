@@ -39,13 +39,29 @@ Scenario JSON:
     }
 
 Without SDP, every payload type has to be a static audio mapping (PCMU,
-PCMA, G722, CN) at that type's clock. Opus and telephone-event set "sdp"
-so the analyzer reads the rtpmap. "drop" is a hole in the sequence number
-space. "segments" is the uneven schedule: a hold of several frame slots
-jumps the timestamp without skipping a sequence number (Opus DTX, comfort
-noise), and a telephone-event segment is RFC 4733. An even run still uses
-"packets". The opaque payload is bytes from the seed. Opus, CN, and
-telephone-event payloads are the phase 1 shapes in scenario_writer.
+PCMA, G722, CN) at that type's clock. Opus, telephone-event, and every
+video codec set "sdp" so the analyzer reads the rtpmap. "drop" is a hole
+in the sequence number space. "segments" is the uneven schedule: a hold
+of several frame slots jumps the timestamp without skipping a sequence
+number (Opus DTX, comfort noise), and a telephone-event segment is RFC
+4733. An even run still uses "packets". The opaque payload is bytes from
+the seed. Opus, CN, and telephone-event payloads are the phase 1 shapes
+in scenario_writer.
+
+A video stream sets "frames" instead of "packets". The clock is 90 kHz.
+Each picture shares one RTP timestamp; "frame_us" and "timestamp_step"
+advance together, so 25 fps is 40000 us and 3600 ticks. A picture is one
+layer, or a "layers" list for VP9 SVC (those layers share the timestamp
+and the PictureID). "max_packet_bytes" splits a layer across packets. The
+marker bit is the last packet of a picture. For VP9 that is the last
+packet of the highest spatial layer; E still ends each layer, and every
+layer uses one flexible mode. "drop_frames" omits whole
+pictures and still consumes their sequence numbers. "pli" sends one PSFB
+PLI from the receiver on the scenario's RTCP ports after a dropped
+picture, and a later picture is a key frame. Simulcast is several streams
+on one video port with different SSRCs. The payload bytes still come from
+the seed; the headers do not, so the detect metrics stay put when the seed
+changes.
 
 The expected file's "detect" object is the rtp_detect --json metrics for
 this capture: file counts and one candidate per stream. Floats are written
@@ -79,7 +95,10 @@ STATIC_FORMATS = {
     9: ("G722", 8000),
     13: ("CN", 8000),
 }
-PAYLOAD_KINDS = ("opaque", "opus", "opus_dtx", "opus_fec", "cn")
+AUDIO_PAYLOADS = ("opaque", "opus", "opus_dtx", "opus_fec", "cn")
+VIDEO_PAYLOADS = ("vp8", "vp9", "av1", "h264")
+PAYLOAD_KINDS = AUDIO_PAYLOADS + VIDEO_PAYLOADS
+VIDEO_CLOCK = 90_000
 
 
 def die(message):
@@ -318,6 +337,131 @@ def check_segment(segment, index, label_prefix):
     }
 
 
+def check_bool(value, label):
+    if not isinstance(value, bool):
+        die("%s must be a boolean" % label)
+    return value
+
+
+def check_layer(layer, label, payload):
+    if not isinstance(layer, dict):
+        die("%s must be an object" % label)
+    if payload == "h264":
+        kinds = ("idr", "single")
+        allowed = {"kind", "bytes", "gap_us"}
+    elif payload == "vp9":
+        kinds = ("key", "delta")
+        allowed = {
+            "kind", "bytes", "gap_us", "spatial", "temporal", "flexible",
+            "ss", "p_diff", "switch_up", "depends",
+        }
+    else:
+        kinds = ("key", "delta")
+        allowed = {"kind", "bytes", "gap_us"}
+    unknown = set(layer) - allowed
+    if unknown:
+        die("%s has unknown fields: %s" % (label, ", ".join(sorted(unknown))))
+    if "kind" not in layer or "bytes" not in layer:
+        die("%s needs kind and bytes" % label)
+    if layer["kind"] not in kinds:
+        die("%s kind must be one of %s" % (label, ", ".join(kinds)))
+    size = require_int(layer["bytes"], label + " bytes", 1, 8000)
+    gap = layer.get("gap_us")
+    if gap is not None:
+        gap = require_int(gap, label + " gap_us", 0, 1_000_000)
+    spatial = temporal = 0
+    flexible = False
+    scalability = False
+    p_diff = None
+    switch_up = None
+    depends = None
+    if payload == "vp9":
+        spatial = require_int(layer.get("spatial", 0), label + " spatial", 0, 7)
+        temporal = require_int(layer.get("temporal", 0), label + " temporal", 0, 7)
+        flexible = check_bool(layer.get("flexible", False), label + " flexible")
+        scalability = check_bool(layer.get("ss", False), label + " ss")
+        if scalability and layer["kind"] != "key":
+            die("%s scalability structure goes on a key layer" % label)
+        if "switch_up" in layer:
+            switch_up = check_bool(layer["switch_up"], label + " switch_up")
+        if "depends" in layer:
+            depends = check_bool(layer["depends"], label + " depends")
+        if flexible and layer["kind"] == "delta":
+            if "p_diff" not in layer:
+                die("%s flexible predicted layer needs p_diff" % label)
+            p_diff = require_int(layer["p_diff"], label + " p_diff", 1, 127)
+        elif "p_diff" in layer:
+            die("%s p_diff is only for a flexible predicted layer" % label)
+    return {
+        "kind": layer["kind"],
+        "bytes": size,
+        "gap_us": gap,
+        "spatial": spatial,
+        "temporal": temporal,
+        "flexible": flexible,
+        "ss": scalability,
+        "p_diff": p_diff,
+        "switch_up": switch_up,
+        "depends": depends,
+    }
+
+
+def check_picture(picture, index, payload):
+    label = "frames[%d]" % index
+    if not isinstance(picture, dict):
+        die("%s must be an object" % label)
+    if "layers" in picture:
+        unknown = set(picture) - {"layers"}
+        if unknown:
+            die("%s has unknown fields: %s" % (label, ", ".join(sorted(unknown))))
+        if payload != "vp9":
+            die("%s layers are the VP9 SVC form" % label)
+        layers = picture["layers"]
+        if not isinstance(layers, list) or len(layers) < 2:
+            die("%s layers must list more than one spatial layer" % label)
+        return [check_layer(item, "%s.layers[%d]" % (label, i), payload) for i, item in enumerate(layers)]
+    return [check_layer(picture, label, payload)]
+
+
+def check_pli(pli, label, picture_count):
+    if not isinstance(pli, dict):
+        die("%s must be an object" % label)
+    unknown = set(pli) - {"after_frame", "delay_us", "sender_ssrc"}
+    if unknown:
+        die("%s has unknown fields: %s" % (label, ", ".join(sorted(unknown))))
+    for name in ("after_frame", "delay_us", "sender_ssrc"):
+        if name not in pli:
+            die("%s is missing %s" % (label, name))
+    after = require_int(pli["after_frame"], label + " after_frame", 0, picture_count - 1)
+    delay = require_int(pli["delay_us"], label + " delay_us", 1)
+    sender = require_int(pli["sender_ssrc"], label + " sender_ssrc", 0, 0xFFFFFFFF)
+    return {"after_frame": after, "delay_us": delay, "sender_ssrc": sender}
+
+
+def check_spatial_sizes(value, label):
+    if not isinstance(value, list) or len(value) < 2 or len(value) > 8:
+        die("%s must list two to eight width/height pairs" % label)
+    sizes = []
+    for index, pair in enumerate(value):
+        item = "%s[%d]" % (label, index)
+        if not isinstance(pair, list) or len(pair) != 2:
+            die("%s must be width and height" % item)
+        width = require_int(pair[0], item + " width", 1, 65535)
+        height = require_int(pair[1], item + " height", 1, 65535)
+        sizes.append((width, height))
+    return tuple(sizes)
+
+
+def picture_group_for(layers):
+    """L1T2 when any layer is temporal 1 or higher, otherwise one base picture."""
+    if any(layer["temporal"] > 0 for layer in layers):
+        return (
+            {"temporal": 0, "switch_up": True, "p_diff": ()},
+            {"temporal": 1, "switch_up": False, "p_diff": (1,)},
+        )
+    return ({"temporal": 0, "switch_up": True, "p_diff": ()},)
+
+
 def check_stream(stream, index, sdp):
     label = "streams[%d]" % index
     if not isinstance(stream, dict):
@@ -326,6 +470,8 @@ def check_stream(stream, index, sdp):
         "key", "media", "codec", "clock_rate", "channels", "payload_type",
         "packets", "ptime_us", "timestamp_step", "payload_bytes", "seq_start",
         "drop", "rtcp_sr", "payload", "fmtp", "formats", "segments",
+        "frames", "frame_us", "max_packet_bytes", "picture_id_start",
+        "width", "height", "packet_gap_us", "drop_frames", "pli", "spatial_sizes",
     }
     unknown = set(stream) - fields
     if unknown:
@@ -368,17 +514,110 @@ def check_stream(stream, index, sdp):
             die("%s repeats payload type %d" % (label, fmt["payload_type"]))
         seen_pt.add(fmt["payload_type"])
     raw_segments = stream.get("segments")
+    raw_frames = stream.get("frames")
     segmented = raw_segments is not None
-    if segmented:
+    framed = raw_frames is not None
+    if segmented and framed:
+        die("%s cannot set both segments and frames" % label)
+    if payload in VIDEO_PAYLOADS and not framed:
+        die("%s video payload needs frames" % label)
+    if framed and payload not in VIDEO_PAYLOADS:
+        die("%s frames need a video payload" % label)
+    packets = ptime_us = timestamp_step = payload_bytes = None
+    segments = None
+    frames = None
+    frame_us = None
+    max_packet_bytes = None
+    picture_id_start = None
+    width = height = None
+    packet_gap_us = 0
+    spatial_sizes = ()
+    picture_group = ()
+    drop_frames = set()
+    pli = None
+    if framed:
+        if stream["media"] != "video":
+            die("%s frames are video" % label)
+        if not isinstance(raw_frames, list) or not raw_frames:
+            die("%s frames must be a non-empty list" % label)
+        banned = ("packets", "ptime_us", "payload_bytes", "segments")
+        if any(name in stream for name in banned):
+            die("%s frames replace packets, ptime_us, payload_bytes, and segments" % label)
+        if "frame_us" not in stream or "timestamp_step" not in stream or "max_packet_bytes" not in stream:
+            die("%s frames need frame_us, timestamp_step, and max_packet_bytes" % label)
+        frame_us = require_int(stream["frame_us"], label + " frame_us", 1)
+        timestamp_step = require_int(stream["timestamp_step"], label + " timestamp_step", 1)
+        max_packet_bytes = require_int(stream["max_packet_bytes"], label + " max_packet_bytes", 64, 1200)
+        if clock_rate != VIDEO_CLOCK or timestamp_step * 1_000_000 != frame_us * VIDEO_CLOCK:
+            die("%s video timestamp must follow the 90000 Hz clock" % label)
+        if "packet_gap_us" in stream:
+            packet_gap_us = require_int(stream["packet_gap_us"], label + " packet_gap_us", 0, 1_000_000)
+        if payload in ("vp8", "vp9"):
+            if "picture_id_start" not in stream or "width" not in stream or "height" not in stream:
+                die("%s needs picture_id_start, width, and height" % label)
+            picture_id_start = require_int(stream["picture_id_start"], label + " picture_id_start", 0, 0x7FFF)
+            width = require_int(stream["width"], label + " width", 1, 0x3FFF if payload == "vp8" else 65535)
+            height = require_int(stream["height"], label + " height", 1, 0x3FFF if payload == "vp8" else 65535)
+        elif any(name in stream for name in ("picture_id_start", "width", "height", "spatial_sizes")):
+            die("%s picture id and frame size belong on VP8 and VP9" % label)
+        if "spatial_sizes" in stream:
+            if payload != "vp9":
+                die("%s spatial_sizes is the VP9 scalability structure" % label)
+            spatial_sizes = check_spatial_sizes(stream["spatial_sizes"], label + " spatial_sizes")
+        frames = [check_picture(item, i, payload) for i, item in enumerate(raw_frames)]
+        flat = [layer for picture in frames for layer in picture]
+        if payload == "h264":
+            if not any(layer["kind"] == "idr" for layer in flat) or not any(layer["kind"] == "single" for layer in flat):
+                die("%s needs an IDR access unit and a single NAL" % label)
+            for layer in flat:
+                if layer["kind"] == "single" and layer["bytes"] + 1 > max_packet_bytes:
+                    die("%s single NAL has to fit in one packet" % label)
+                if layer["kind"] == "idr" and layer["bytes"] <= max_packet_bytes - 2:
+                    die("%s IDR slice has to fragment across FU-A packets" % label)
+        else:
+            if not any(layer["kind"] == "key" for layer in flat) or not any(layer["kind"] == "delta" for layer in flat):
+                die("%s needs a key frame and a delta frame" % label)
+        if payload == "vp9":
+            if len({layer["flexible"] for layer in flat}) != 1:
+                die("%s VP9 flexible mode must be the same on every layer" % label)
+            if not any(layer["ss"] for layer in flat):
+                die("%s needs a scalability structure on a key layer" % label)
+            if len({layer["spatial"] for layer in flat}) < 2 or len({layer["temporal"] for layer in flat}) < 2:
+                die("%s needs more than one spatial layer and more than one temporal layer" % label)
+            picture_group = picture_group_for(flat)
+            for layer in flat:
+                if layer["spatial"] >= (len(spatial_sizes) if spatial_sizes else 1):
+                    die("%s spatial layer is outside spatial_sizes" % label)
+        raw_dropped = stream.get("drop_frames", [])
+        if not isinstance(raw_dropped, list) or any(isinstance(item, bool) or not isinstance(item, int) for item in raw_dropped):
+            die("%s drop_frames must be a list of picture indexes" % label)
+        if len(set(raw_dropped)) != len(raw_dropped) or any(item < 0 or item >= len(frames) for item in raw_dropped):
+            die("%s drop_frames indexes must be unique and inside the schedule" % label)
+        if len(raw_dropped) >= len(frames):
+            die("%s drops every picture" % label)
+        drop_frames = set(raw_dropped)
+        if stream.get("drop"):
+            die("%s video loss is drop_frames, not packet indexes" % label)
+        if "pli" in stream:
+            pli = check_pli(stream["pli"], label + " pli", len(frames))
+            if pli["after_frame"] not in drop_frames:
+                die("%s PLI follows a dropped picture" % label)
+            if pli["delay_us"] >= frame_us:
+                die("%s PLI delay must fall before the next picture" % label)
+            later = False
+            for index in range(pli["after_frame"] + 1, len(frames)):
+                if any(layer["kind"] in ("key", "idr") for layer in frames[index]):
+                    later = True
+            if not later:
+                die("%s PLI must be followed by a key frame" % label)
+        if any(len(picture) > 1 and any(layer["gap_us"] not in (None, 0) for layer in picture) for picture in frames):
+            die("%s packet gap inside an SVC picture would interleave the layers" % label)
+    elif segmented:
         if not isinstance(raw_segments, list) or not raw_segments:
             die("%s segments must be a non-empty list" % label)
         if any(name in stream for name in ("packets", "ptime_us", "timestamp_step", "payload_bytes")):
             die("%s segments replace packets, ptime_us, timestamp_step, and payload_bytes" % label)
         segments = [check_segment(item, i, label) for i, item in enumerate(raw_segments)]
-        packets = None
-        ptime_us = None
-        timestamp_step = None
-        payload_bytes = None
     else:
         for name in ("packets", "ptime_us", "timestamp_step", "payload_bytes"):
             if name not in stream:
@@ -387,7 +626,6 @@ def check_stream(stream, index, sdp):
         ptime_us = require_int(stream["ptime_us"], label + " ptime_us", 1)
         timestamp_step = require_int(stream["timestamp_step"], label + " timestamp_step", 0)
         payload_bytes = require_int(stream["payload_bytes"], label + " payload_bytes", 1, 1200)
-        segments = None
         check_g722_step(primary, ptime_us, timestamp_step, label)
         if payload == "cn" and payload_bytes != 1:
             die("%s comfort noise payload is one byte" % label)
@@ -400,7 +638,7 @@ def check_stream(stream, index, sdp):
         die("%s drop must be a list of packet indexes" % label)
     if len(set(drop)) != len(drop) or any(item < 0 for item in drop):
         die("%s drop indexes must be unique and non-negative" % label)
-    if not segmented:
+    if not segmented and not framed:
         if any(item >= packets for item in drop):
             die("%s drop indexes must be unique and inside the stream" % label)
         if len(drop) >= packets:
@@ -408,7 +646,7 @@ def check_stream(stream, index, sdp):
     rtcp_sr = stream.get("rtcp_sr", False)
     if not isinstance(rtcp_sr, bool):
         die("%s rtcp_sr must be a boolean" % label)
-    if segmented and rtcp_sr:
+    if (segmented or framed) and rtcp_sr:
         die("%s rtcp_sr is only implemented for an even packet run" % label)
     if not sdp:
         for fmt in format_list:
@@ -435,6 +673,18 @@ def check_stream(stream, index, sdp):
         "fmtp": fmtp,
         "format_list": format_list,
         "segments": segments,
+        "frames": frames,
+        "frame_us": frame_us,
+        "max_packet_bytes": max_packet_bytes,
+        "picture_id_start": picture_id_start,
+        "width": width,
+        "height": height,
+        "packet_gap_us": packet_gap_us,
+        "drop_frames": drop_frames,
+        "pli": pli,
+        "spatial_sizes": spatial_sizes,
+        "picture_group": picture_group,
+        "pli_offset": None,
     }
 
 
@@ -622,6 +872,121 @@ def expand_segments(stream, rng):
     return items
 
 
+def layer_size(stream, layer):
+    if stream["spatial_sizes"]:
+        return stream["spatial_sizes"][layer["spatial"]]
+    return stream["width"], stream["height"]
+
+
+def layer_depends(layer):
+    """D is set when this spatial layer uses the next-lower layer of the picture."""
+    if layer["depends"] is not None:
+        return layer["depends"]
+    return layer["spatial"] > 0
+
+
+def layer_non_ref(layer, layers):
+    """Z means no higher spatial layer of this picture depends on this one."""
+    return not any(
+        other["spatial"] > layer["spatial"] and layer_depends(other) for other in layers
+    )
+
+
+def video_payloads(stream, layer, body, picture_id, tl0picidx, layers):
+    kind = stream["payload"]
+    limit = stream["max_packet_bytes"]
+    width, height = layer_size(stream, layer)
+    if kind == "vp8":
+        return packets.vp8_packets(picture_id, layer["kind"] == "key", body, width, height, limit)
+    if kind == "vp9":
+        switch_up = layer["temporal"] == 0 if layer["switch_up"] is None else layer["switch_up"]
+        depends = layer_depends(layer)
+        return packets.vp9_packets(
+            picture_id, layer["kind"] == "key", body, width, height, limit,
+            layer["spatial"], layer["temporal"], layer["flexible"], switch_up, depends,
+            tl0picidx, layer["p_diff"], layer["ss"], stream["spatial_sizes"], stream["picture_group"],
+            layer_non_ref(layer, layers),
+        )
+    if kind == "av1":
+        return packets.av1_packets(layer["kind"] == "key", body, limit)
+    if kind == "h264":
+        if layer["kind"] == "idr":
+            return packets.h264_idr_access_unit(body, limit)
+        return [packets.h264_single(body)]
+    die("unknown video payload %s" % kind)
+
+
+def expand_video(stream, rng):
+    """One timestamp per picture. Packets of a picture share it.
+
+    A dropped picture consumes sequence numbers and does not appear. The
+    PictureID still advances, which is the id the sender assigned. VP9
+    spatial layers of one picture share that id and that timestamp. The
+    marker bit is the last packet of the picture: for VP9, the last packet
+    of the highest spatial layer. E still ends every layer.
+    """
+    items = []
+    seq = stream["seq_start"]
+    tl0 = 0
+    seen_tl0 = False
+    split = False
+    fu_split = False
+    try:
+        for picture_index, layers in enumerate(stream["frames"]):
+            if any(layer["temporal"] == 0 for layer in layers):
+                if seen_tl0:
+                    tl0 = (tl0 + 1) & 0xFF
+                seen_tl0 = True
+            dropped = picture_index in stream["drop_frames"]
+            offset_us = picture_index * stream["frame_us"]
+            timestamp = (picture_index * stream["timestamp_step"]) & 0xFFFFFFFF
+            picture_id = (stream["picture_id_start"] or 0) + picture_index
+            if picture_id > 0x7FFF:
+                die("%s PictureID does not fit in 15 bits" % stream["key"])
+            last_offset = offset_us
+            highest = max(layer["spatial"] for layer in layers)
+            for layer in layers:
+                body = fill_payload(rng, layer["bytes"])
+                gap = stream["packet_gap_us"] if layer["gap_us"] is None else layer["gap_us"]
+                payloads = video_payloads(stream, layer, body, picture_id, tl0, layers)
+                if len(payloads) > 1:
+                    split = True
+                if stream["payload"] == "h264" and layer["kind"] == "idr" and len(payloads) >= 3:
+                    fu_split = True
+                # VP9 sets M only on the last packet of the highest spatial
+                # layer. One-layer pictures are that layer.
+                mark_layer = stream["payload"] != "vp9" or layer["spatial"] == highest
+                for packet_index, payload in enumerate(payloads):
+                    packet_offset = offset_us + packet_index * gap
+                    last_offset = packet_offset
+                    if not dropped:
+                        items.append(make_item(
+                            stream,
+                            packet_offset,
+                            seq,
+                            timestamp,
+                            payload,
+                            stream["payload_type"],
+                            mark_layer and packet_index == len(payloads) - 1,
+                        ))
+                    seq = (seq + 1) & 0xFFFF
+            if picture_index + 1 < len(stream["frames"]) and last_offset >= (picture_index + 1) * stream["frame_us"]:
+                die("%s packet gap runs into the next picture" % stream["key"])
+    except ValueError as error:
+        die("%s: %s" % (stream["key"], error))
+    if not split:
+        die("%s never splits a frame across packets" % stream["key"])
+    if stream["payload"] == "h264" and not fu_split:
+        die("%s IDR is not fragmented into FU-A packets" % stream["key"])
+    if not items:
+        die("%s produced no packets" % stream["key"])
+    if stream["pli"]:
+        stream["pli_offset"] = stream["pli"]["after_frame"] * stream["frame_us"] + stream["pli"]["delay_us"]
+        if any(item["ts_offset"] == stream["pli_offset"] for item in items):
+            die("%s PLI is at the same time as a media packet" % stream["key"])
+    return items
+
+
 def render_sdp(streams, seed):
     endpoint = streams[0]["endpoint"]
     lines = [
@@ -631,20 +996,46 @@ def render_sdp(streams, seed):
         "c=IN IP4 %s" % endpoint["src_ip"],
         "t=0 0",
     ]
+    groups = []
     for stream in streams:
         endpoint = stream["endpoint"]
-        formats = stream["format_list"]
-        offered = " ".join(str(fmt["payload_type"]) for fmt in formats)
-        lines.append("m=%s %d RTP/AVP %s" % (stream["media"], endpoint["dst_port"], offered))
-        for fmt in formats:
+        found = None
+        for group in groups:
+            if group["media"] == stream["media"] and group["port"] == endpoint["dst_port"]:
+                found = group
+                break
+        if found is None:
+            found = {
+                "media": stream["media"],
+                "port": endpoint["dst_port"],
+                "formats": [],
+                "rtcp": None,
+            }
+            groups.append(found)
+        for fmt in stream["format_list"]:
+            previous = None
+            for item in found["formats"]:
+                if item["payload_type"] == fmt["payload_type"]:
+                    previous = item
+                    break
+            if previous is None:
+                found["formats"].append(fmt)
+            elif previous != fmt:
+                die("simulcast streams on one port disagree about payload type %d" % fmt["payload_type"])
+        if stream["rtcp_dst"] is not None:
+            found["rtcp"] = stream["rtcp_dst"]
+    for group in groups:
+        offered = " ".join(str(fmt["payload_type"]) for fmt in group["formats"])
+        lines.append("m=%s %d RTP/AVP %s" % (group["media"], group["port"], offered))
+        for fmt in group["formats"]:
             mapping = "%s/%d" % (fmt["codec"], fmt["clock_rate"])
             if fmt["channels"] is not None:
                 mapping += "/%d" % fmt["channels"]
             lines.append("a=rtpmap:%d %s" % (fmt["payload_type"], mapping))
             if fmt["fmtp"]:
                 lines.append("a=fmtp:%d %s" % (fmt["payload_type"], fmt["fmtp"]))
-        if stream["rtcp_sr"]:
-            lines.append("a=rtcp:%d" % stream["rtcp_dst"])
+        if group["rtcp"] is not None:
+            lines.append("a=rtcp:%d" % group["rtcp"])
     return ("\r\n".join(lines) + "\r\n").encode("ascii")
 
 
@@ -890,22 +1281,29 @@ def build(scenario, entry, seed):
         media_ports = port_pair(entry, stream["media"], "scenarios.%s.ports.%s" % (scenario["name"], stream["media"]))
         if media_ports != [endpoint["src_port"], endpoint["dst_port"]]:
             die("scenarios.%s ports.%s disagree with %s" % (scenario["name"], stream["media"], stream["key"]))
-        claim = (endpoint["dst_port"], stream["payload_type"])
+        # Detect keys a stream by the 5-tuple, so simulcast is the same ports
+        # and payload type with a different SSRC. The same 5-tuple would be
+        # one candidate even when the payload types differ.
+        claim = (
+            endpoint["src_ip"], endpoint["src_port"], endpoint["dst_ip"], endpoint["dst_port"], endpoint["ssrc"],
+        )
         if claim in seen_ports:
-            die("two streams use the same destination port and payload type")
+            die("two streams share a 5-tuple")
         seen_ports[claim] = stream["key"]
         rtcp_src = rtcp_dst = None
-        if stream["rtcp_sr"]:
+        if stream["rtcp_sr"] or stream["pli"]:
             rtcp_users += 1
             rtcp_ports = port_pair(entry, "rtcp", "scenarios.%s.ports.rtcp" % scenario["name"])
             rtcp_src, rtcp_dst = rtcp_ports
+        if stream["pli"] and stream["pli"]["sender_ssrc"] == endpoint["ssrc"]:
+            die("%s PLI sender SSRC is the media SSRC" % stream["key"])
         stream["endpoint"] = endpoint
         stream["sdp"] = scenario["sdp"]
         stream["rtcp_src"] = rtcp_src
         stream["rtcp_dst"] = rtcp_dst
         streams.append(stream)
     if rtcp_users > 1:
-        die("phase 0 registers one RTCP port pair; only one stream can set rtcp_sr")
+        die("the scenario entry has one RTCP port pair; only one stream can use it")
 
     rng = Lcg(seed)
     epoch = scenario["epoch_us"]
@@ -913,7 +1311,12 @@ def build(scenario, entry, seed):
     sent_by_stream = []
     rtp_units = []
     for stream in streams:
-        sent = expand_segments(stream, rng) if stream["segments"] is not None else expand_uniform(stream, rng)
+        if stream["frames"] is not None:
+            sent = expand_video(stream, rng)
+        elif stream["segments"] is not None:
+            sent = expand_segments(stream, rng)
+        else:
+            sent = expand_uniform(stream, rng)
         for item in sent:
             item["ts"] = epoch + lead + item["ts_offset"]
             rtp_units.append(item)
@@ -979,6 +1382,22 @@ def build(scenario, entry, seed):
             "sport": stream["rtcp_src"],
             "dport": stream["rtcp_dst"],
             "payload": report,
+        })
+        rtcp_count += 1
+    for stream in streams:
+        if not stream["pli"]:
+            continue
+        endpoint = stream["endpoint"]
+        # The receiver sends the PLI. The RTCP ports are the reverse of the
+        # sender report direction, and the media SSRC is the one that was lost.
+        units.append({
+            "ts": epoch + lead + stream["pli_offset"],
+            "tie": 2,
+            "src": endpoint["dst_ip"],
+            "dst": endpoint["src_ip"],
+            "sport": stream["rtcp_dst"],
+            "dport": stream["rtcp_src"],
+            "payload": packets.rtcp_pli(stream["pli"]["sender_ssrc"], endpoint["ssrc"]),
         })
         rtcp_count += 1
 

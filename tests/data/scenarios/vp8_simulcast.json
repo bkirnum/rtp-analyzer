@@ -1,0 +1,72 @@
+{
+  "name": "vp8_simulcast",
+  "description": "Three VP8 SSRCs on one video port, the same 90 kHz 25 fps pictures at 320x180, 640x360, and 1280x720. Each key frame is split across packets. Payload sizes differ, so the bitrates differ. Detect should report one candidate per SSRC. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 15,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "low",
+      "media": "video",
+      "codec": "VP8",
+      "clock_rate": 90000,
+      "payload_type": 96,
+      "seq_start": 1000,
+      "payload": "vp8",
+      "picture_id_start": 1,
+      "width": 320,
+      "height": 180,
+      "frame_us": 40000,
+      "timestamp_step": 3600,
+      "max_packet_bytes": 300,
+      "frames": [
+        {"kind": "key", "bytes": 400},
+        {"kind": "delta", "bytes": 60},
+        {"kind": "delta", "bytes": 60},
+        {"kind": "delta", "bytes": 60}
+      ]
+    },
+    {
+      "key": "mid",
+      "media": "video",
+      "codec": "VP8",
+      "clock_rate": 90000,
+      "payload_type": 96,
+      "seq_start": 2000,
+      "payload": "vp8",
+      "picture_id_start": 1,
+      "width": 640,
+      "height": 360,
+      "frame_us": 40000,
+      "timestamp_step": 3600,
+      "max_packet_bytes": 300,
+      "frames": [
+        {"kind": "key", "bytes": 700},
+        {"kind": "delta", "bytes": 140},
+        {"kind": "delta", "bytes": 140},
+        {"kind": "delta", "bytes": 140}
+      ]
+    },
+    {
+      "key": "high",
+      "media": "video",
+      "codec": "VP8",
+      "clock_rate": 90000,
+      "payload_type": 96,
+      "seq_start": 3000,
+      "payload": "vp8",
+      "picture_id_start": 1,
+      "width": 1280,
+      "height": 720,
+      "frame_us": 40000,
+      "timestamp_step": 3600,
+      "max_packet_bytes": 300,
+      "frames": [
+        {"kind": "key", "bytes": 1100},
+        {"kind": "delta", "bytes": 240},
+        {"kind": "delta", "bytes": 240},
+        {"kind": "delta", "bytes": 240}
+      ]
+    }
+  ]
+}

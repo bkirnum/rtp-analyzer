@@ -1,0 +1,31 @@
+{
+  "name": "vp8_clean",
+  "description": "VP8 at a 90 kHz clock, 25 fps. One key frame and a larger delta are each split across packets; the smaller deltas fit in one. The extended descriptor carries a 15-bit PictureID that stays constant inside a frame and advances with the frame. The S bit marks the first packet, and the marker bit marks the last. The key frame has the 0x9d012a start code and a 640x360 size. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 11,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "video",
+      "media": "video",
+      "codec": "VP8",
+      "clock_rate": 90000,
+      "payload_type": 96,
+      "seq_start": 1000,
+      "payload": "vp8",
+      "picture_id_start": 7,
+      "width": 640,
+      "height": 360,
+      "frame_us": 40000,
+      "timestamp_step": 3600,
+      "max_packet_bytes": 300,
+      "frames": [
+        {"kind": "key", "bytes": 800},
+        {"kind": "delta", "bytes": 400},
+        {"kind": "delta", "bytes": 80},
+        {"kind": "delta", "bytes": 80},
+        {"kind": "delta", "bytes": 80}
+      ]
+    }
+  ]
+}

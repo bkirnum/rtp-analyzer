@@ -219,6 +219,11 @@ void av1obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* dat
   ss << "};\n\n";
   packet_bytes_ = ss.str();
 
-  memcpy(data, payload + frame_offset, payload_size - frame_offset);
-  data_size = payload_size - frame_offset;
+  // The CSV path calls this with a null buffer. VP8 and VP9 already skip the copy.
+  if (nullptr != data) {
+    memcpy(data, payload + frame_offset, payload_size - frame_offset);
+    data_size = payload_size - frame_offset;
+  } else {
+    data_size = 0;
+  }
 }
