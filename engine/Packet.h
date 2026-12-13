@@ -355,6 +355,8 @@ public:
   uint8_t  version() { return version_; };
   bool           padding() { return padding_; };
   bool           extension() { return extension_; };
+  // "one-byte", "two-byte", or empty when the profile was not recognized.
+  const std::string& extension_form() const { return extension_form_; };
   unsigned   csrc() { return csrc_[0]; };//TBD
   bool           marker() { return marker_; };
   std::string         payload_type() { return payload_type_; };
@@ -366,6 +368,7 @@ protected:
   uint8_t  version_;
   bool           padding_;
   bool           extension_;
+  std::string    extension_form_;
   unsigned   csrc_count_;
   unsigned   csrc_[0xff];
   bool           marker_;

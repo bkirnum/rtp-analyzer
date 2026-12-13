@@ -1,0 +1,25 @@
+{
+  "name": "webrtc_srtp",
+  "description": "Opus offered as RTP/SAVP. The SDP has a=crypto with a zero inline key and a sha-256 DTLS fingerprint made of documentation addresses. Each payload is opaque ciphertext plus a fixed 10-byte authentication tag. Sequence, timestamp, and jitter still come from the clear RTP header. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 24,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "payload_type": 111,
+      "packets": 8,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 34,
+      "payload": "srtp",
+      "seq_start": 1000,
+      "proto": "RTP/SAVP",
+      "crypto": true,
+      "fingerprint": true
+    }
+  ]
+}

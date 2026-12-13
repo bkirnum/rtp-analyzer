@@ -1,0 +1,24 @@
+{
+  "name": "webrtc_rtcp_mux",
+  "description": "PCMU with a=rtcp-mux. One sender report and one receiver report use the same ports as the RTP. The reports are RTCP payload types 200 and 201, so they are not counted as RTP. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 22,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "PCMU",
+      "clock_rate": 8000,
+      "payload_type": 0,
+      "packets": 8,
+      "ptime_us": 20000,
+      "timestamp_step": 160,
+      "payload_bytes": 160,
+      "payload": "opaque",
+      "seq_start": 1000,
+      "rtcp_mux": true,
+      "rr_ssrc": 201329408
+    }
+  ]
+}

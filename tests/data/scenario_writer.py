@@ -74,10 +74,11 @@ def ethernet_ipv4_udp(src, dst, sport, dport, payload, ident):
     return ETHERNET + header + udp
 
 
-def rtp(payload_type, sequence, timestamp, ssrc, payload, marker=False):
-    """RTP version 2, no padding, no extension, no CSRC list."""
+def rtp(payload_type, sequence, timestamp, ssrc, payload, marker=False, extension=b""):
+    """RTP version 2, no CSRC list. `extension` is the RFC 8285 block, if any."""
     if not 0 <= payload_type <= 127:
         raise ValueError("RTP payload type out of range")
+    extension = bytes(extension)
     if len(payload) < 1:
         raise ValueError("RTP payload is empty")
     second = payload_type & 0x7F
@@ -85,13 +86,138 @@ def rtp(payload_type, sequence, timestamp, ssrc, payload, marker=False):
         second |= 0x80
     header = struct.pack(
         ">BBHII",
-        0x80,
+        0x90 if extension else 0x80,
         second,
         sequence & 0xFFFF,
         timestamp & 0xFFFFFFFF,
         ssrc & 0xFFFFFFFF,
     )
-    return header + bytes(payload)
+    return header + extension + bytes(payload)
+
+
+def abs_send_time(offset_us):
+    """24-bit abs-send-time, 6.18 fixed point, from a send-time offset in microseconds.
+
+    The value wraps every 64 seconds. One second is bit 18 (2^18 ticks).
+    """
+    if isinstance(offset_us, bool) or not isinstance(offset_us, int) or offset_us < 0:
+        raise ValueError("abs-send-time offset must be a non-negative integer")
+    value = (offset_us * (1 << 18) // 1_000_000) & 0xFFFFFF
+    return bytes(((value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF))
+
+
+def one_byte_header_extension(elements):
+    """RFC 8285 one-byte header (0xBEDE). ID 0 pads to a 32-bit boundary."""
+    body = bytearray()
+    for eid, data in elements:
+        data = bytes(data)
+        if isinstance(eid, bool) or not isinstance(eid, int) or not 1 <= eid <= 14:
+            raise ValueError("one-byte extension id is 1..14")
+        if not 1 <= len(data) <= 16:
+            raise ValueError("one-byte extension data is 1..16 bytes")
+        body.append((eid << 4) | (len(data) - 1))
+        body.extend(data)
+    while len(body) % 4:
+        body.append(0)
+    return struct.pack(">HH", 0xBEDE, len(body) // 4) + bytes(body)
+
+
+def two_byte_header_extension(elements):
+    """RFC 8285 two-byte header (0x1000).
+
+    A zero byte is padding. One is always added so the walk has to advance
+    past an id of 0, then the block is filled out to a 32-bit boundary.
+    """
+    body = bytearray()
+    for eid, data in elements:
+        data = bytes(data)
+        if isinstance(eid, bool) or not isinstance(eid, int) or not 1 <= eid <= 255:
+            raise ValueError("two-byte extension id is 1..255")
+        if len(data) > 255:
+            raise ValueError("two-byte extension data is too long")
+        body.append(eid)
+        body.append(len(data))
+        body.extend(data)
+    body.append(0)
+    while len(body) % 4:
+        body.append(0)
+    return struct.pack(">HH", 0x1000, len(body) // 4) + bytes(body)
+
+
+def packaging_extension(profile, index, mid, rid, offset_us):
+    """abs-send-time, transport-wide CC, and optional mid and rid.
+
+    The transport-wide sequence is the packet index plus one. abs-send-time
+    is the send-time offset in 6.18 fixed point.
+    """
+    elements = [
+        (1, abs_send_time(offset_us)),
+        (2, struct.pack(">H", (index + 1) & 0xFFFF)),
+    ]
+    if mid:
+        elements.append((3, mid.encode("ascii")))
+    if rid:
+        elements.append((4, rid.encode("ascii")))
+    if profile == "one-byte":
+        return one_byte_header_extension(elements)
+    if profile == "two-byte":
+        return two_byte_header_extension(elements)
+    raise ValueError("extension profile must be one-byte or two-byte")
+
+
+def rtcp_receiver_report(ssrc):
+    """Empty RTCP RR, payload type 201, length 1. Eight bytes."""
+    if isinstance(ssrc, bool) or not isinstance(ssrc, int) or not 0 <= ssrc <= 0xFFFFFFFF:
+        raise ValueError("RR SSRC is not 32 bits")
+    packet = struct.pack(">BBHI", 0x80, 201, 1, ssrc & 0xFFFFFFFF)
+    if len(packet) != 8:
+        raise ValueError("RTCP RR must be 8 bytes")
+    return packet
+
+
+def rtx_payload(original_seq, payload):
+    """RFC 4588: the original sequence number, then the original payload."""
+    if isinstance(original_seq, bool) or not isinstance(original_seq, int):
+        raise ValueError("RTX original sequence must be an integer")
+    return struct.pack(">H", original_seq & 0xFFFF) + bytes(payload)
+
+
+def red_payload(block_pt, redundant, primary, timestamp_offset):
+    """RFC 2198 with one redundant block and a primary block of the same PT."""
+    if not 0 <= block_pt <= 127:
+        raise ValueError("RED block payload type is out of range")
+    redundant = bytes(redundant)
+    primary = bytes(primary)
+    if not redundant or not primary or len(redundant) > 0x3FF:
+        raise ValueError("RED block length is out of range")
+    if not 0 <= timestamp_offset <= 0x3FFF:
+        raise ValueError("RED timestamp offset is 14 bits")
+    word = ((timestamp_offset & 0x3FFF) << 10) | len(redundant)
+    header = bytes((
+        0x80 | block_pt,
+        (word >> 16) & 0xFF,
+        (word >> 8) & 0xFF,
+        word & 0xFF,
+    ))
+    return header + redundant + bytes((block_pt,)) + primary
+
+
+def flexfec03_payload(protected_ssrc, base_seq, repair):
+    """One flexfec-03 packet, F=1, one protected SSRC, one row of one packet."""
+    if isinstance(protected_ssrc, bool) or not isinstance(protected_ssrc, int):
+        raise ValueError("FlexFEC protected SSRC must be an integer")
+    repair = bytes(repair)
+    # R=0, F=1. Recovery fields stay 0. SSRCCount is 1.
+    head = bytes((0x40, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0))
+    block = struct.pack(">IH", protected_ssrc & 0xFFFFFFFF, base_seq & 0xFFFF)
+    return head + block + bytes((1, 1)) + repair
+
+
+def srtp_payload(body, tag_len=10):
+    """Ciphertext plus a fixed 80-bit authentication tag. The header stays clear."""
+    if not isinstance(tag_len, int) or tag_len < 1:
+        raise ValueError("SRTP tag length")
+    return bytes(body) + bytes((0xA5,)) * tag_len
 
 
 def opus_silk_20ms(stereo, body, lbrr=False):

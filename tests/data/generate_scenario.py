@@ -97,7 +97,21 @@ STATIC_FORMATS = {
 }
 AUDIO_PAYLOADS = ("opaque", "opus", "opus_dtx", "opus_fec", "cn")
 VIDEO_PAYLOADS = ("vp8", "vp9", "av1", "h264")
-PAYLOAD_KINDS = AUDIO_PAYLOADS + VIDEO_PAYLOADS
+PACKAGING_PAYLOADS = ("rtx", "red", "flexfec", "srtp")
+PAYLOAD_KINDS = AUDIO_PAYLOADS + VIDEO_PAYLOADS + PACKAGING_PAYLOADS
+EXTMAP = (
+    (1, "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time"),
+    (2, "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"),
+    (3, "urn:ietf:params:rtp-hdrext:sdes:mid"),
+    (4, "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id"),
+)
+# 30 zero bytes, the AES-CM-128 + salt length. Not a key from a real call.
+CRYPTO_INLINE = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+# Two RFC 3849 addresses, 2001:db8::1 and 2001:db8::2. Together they are 32 bytes.
+FINGERPRINT = (
+    "2001:0DB8:0000:0000:0000:0000:0000:0001:"
+    "2001:0DB8:0000:0000:0000:0000:0000:0002"
+)
 VIDEO_CLOCK = 90_000
 
 
@@ -472,6 +486,8 @@ def check_stream(stream, index, sdp):
         "drop", "rtcp_sr", "payload", "fmtp", "formats", "segments",
         "frames", "frame_us", "max_packet_bytes", "picture_id_start",
         "width", "height", "packet_gap_us", "drop_frames", "pli", "spatial_sizes",
+        "extension", "mid", "rid", "rtcp_mux", "rr_ssrc", "proto",
+        "crypto", "fingerprint", "associate", "group",
     }
     unknown = set(stream) - fields
     if unknown:
@@ -648,6 +664,51 @@ def check_stream(stream, index, sdp):
         die("%s rtcp_sr must be a boolean" % label)
     if (segmented or framed) and rtcp_sr:
         die("%s rtcp_sr is only implemented for an even packet run" % label)
+    extension = stream.get("extension")
+    if extension is not None and extension not in ("one-byte", "two-byte"):
+        die("%s extension must be one-byte or two-byte" % label)
+    mid = stream.get("mid")
+    rid = stream.get("rid")
+    for name, value in (("mid", mid), ("rid", rid)):
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.isascii() or not value or len(value) > 8:
+            die("%s %s must be a short ASCII token" % (label, name))
+    if extension == "two-byte" and (mid, rid) != ("v", "hi"):
+        die("%s two-byte extension uses mid v and rid hi" % label)
+    if extension == "one-byte" and mid != "a":
+        die("%s one-byte extension uses mid a" % label)
+    rtcp_mux = stream.get("rtcp_mux", False)
+    if not isinstance(rtcp_mux, bool):
+        die("%s rtcp_mux must be a boolean" % label)
+    if rtcp_mux and rtcp_sr:
+        die("%s rtcp_mux sends the reports on the media ports" % label)
+    rr_ssrc = None
+    if rtcp_mux:
+        if "rr_ssrc" not in stream:
+            die("%s rtcp_mux needs rr_ssrc" % label)
+        rr_ssrc = require_int(stream["rr_ssrc"], label + " rr_ssrc", 0, 0xFFFFFFFF)
+    proto = stream.get("proto", "RTP/AVP")
+    if proto not in ("RTP/AVP", "RTP/SAVP"):
+        die("%s proto must be RTP/AVP or RTP/SAVP" % label)
+    crypto = stream.get("crypto", False)
+    fingerprint = stream.get("fingerprint", False)
+    if not isinstance(crypto, bool) or not isinstance(fingerprint, bool):
+        die("%s crypto and fingerprint must be booleans" % label)
+    if payload == "srtp" and proto != "RTP/SAVP":
+        die("%s SRTP payload needs RTP/SAVP" % label)
+    if (crypto or fingerprint) and proto != "RTP/SAVP":
+        die("%s crypto and fingerprint belong on RTP/SAVP" % label)
+    associate = stream.get("associate")
+    if associate is not None and (not isinstance(associate, str) or not associate):
+        die("%s associate must name another stream" % label)
+    group = stream.get("group")
+    if group is not None and group not in ("fid", "fec-fr"):
+        die("%s group must be fid or fec-fr" % label)
+    if group and not associate:
+        die("%s group needs associate" % label)
+    if payload in PACKAGING_PAYLOADS and (segmented or framed):
+        die("%s %s uses an even packet run" % (label, payload))
     if not sdp:
         for fmt in format_list:
             if not static_format(fmt):
@@ -685,6 +746,19 @@ def check_stream(stream, index, sdp):
         "spatial_sizes": spatial_sizes,
         "picture_group": picture_group,
         "pli_offset": None,
+        "extension": extension,
+        "mid": mid,
+        "rid": rid,
+        "rtcp_mux": rtcp_mux,
+        "rr_ssrc": rr_ssrc,
+        "proto": proto,
+        "crypto": crypto,
+        "fingerprint": fingerprint,
+        "associate": associate,
+        "group": group,
+        "protected_ssrc": None,
+        "repaired_seq_start": None,
+        "repaired_pt": None,
     }
 
 
@@ -760,8 +834,10 @@ def expand_uniform(stream, rng):
         if index in stream["drop"]:
             continue
         lbrr = stream["payload"] == "opus_fec" and index > 0 and (index - 1) in stream["drop"]
-        payload = media_payload(rng, stream, stream["payload"], stream["payload_bytes"], lbrr, None)
-        sent.append(make_item(
+        payload = packaging_payload(rng, stream, index)
+        if payload is None:
+            payload = media_payload(rng, stream, stream["payload"], stream["payload_bytes"], lbrr, None)
+        item = make_item(
             stream,
             index * stream["ptime_us"],
             stream["seq_start"] + index,
@@ -769,8 +845,27 @@ def expand_uniform(stream, rng):
             payload,
             stream["payload_type"],
             False,
-        ))
+        )
+        item["ext_index"] = index
+        sent.append(item)
     return sent
+
+
+def packaging_payload(rng, stream, index):
+    kind = stream["payload"]
+    if kind == "rtx":
+        body = fill_payload(rng, stream["payload_bytes"])
+        return packets.rtx_payload(stream["repaired_seq_start"] + index, body)
+    if kind == "red":
+        redundant = fill_payload(rng, stream["payload_bytes"])
+        primary = fill_payload(rng, stream["payload_bytes"])
+        return packets.red_payload(stream["repaired_pt"], redundant, primary, stream["timestamp_step"])
+    if kind == "flexfec":
+        repair = fill_payload(rng, stream["payload_bytes"])
+        return packets.flexfec03_payload(stream["protected_ssrc"], stream["repaired_seq_start"] + index, repair)
+    if kind == "srtp":
+        return packets.srtp_payload(fill_payload(rng, stream["payload_bytes"]))
+    return None
 
 
 def expand_segments(stream, rng):
@@ -996,6 +1091,12 @@ def render_sdp(streams, seed):
         "c=IN IP4 %s" % endpoint["src_ip"],
         "t=0 0",
     ]
+    mids = []
+    for stream in streams:
+        if stream["mid"] and stream["mid"] not in mids:
+            mids.append(stream["mid"])
+    if len(mids) > 1:
+        lines.append("a=group:BUNDLE %s" % " ".join(mids))
     groups = []
     for stream in streams:
         endpoint = stream["endpoint"]
@@ -1010,8 +1111,25 @@ def render_sdp(streams, seed):
                 "port": endpoint["dst_port"],
                 "formats": [],
                 "rtcp": None,
+                "proto": stream["proto"],
+                "mids": [],
+                "crypto": False,
+                "fingerprint": False,
+                "rtcp_mux": False,
+                "extension": False,
+                "ssrc_groups": [],
             }
             groups.append(found)
+        if found["proto"] != stream["proto"]:
+            die("streams on one m-line disagree about RTP/AVP and RTP/SAVP")
+        if stream["mid"] and stream["mid"] not in found["mids"]:
+            found["mids"].append(stream["mid"])
+        found["crypto"] = found["crypto"] or stream["crypto"]
+        found["fingerprint"] = found["fingerprint"] or stream["fingerprint"]
+        found["rtcp_mux"] = found["rtcp_mux"] or stream["rtcp_mux"]
+        found["extension"] = found["extension"] or bool(stream["extension"])
+        if stream["group"]:
+            found["ssrc_groups"].append((stream["group"], stream["protected_ssrc"], endpoint["ssrc"]))
         for fmt in stream["format_list"]:
             previous = None
             for item in found["formats"]:
@@ -1026,7 +1144,7 @@ def render_sdp(streams, seed):
             found["rtcp"] = stream["rtcp_dst"]
     for group in groups:
         offered = " ".join(str(fmt["payload_type"]) for fmt in group["formats"])
-        lines.append("m=%s %d RTP/AVP %s" % (group["media"], group["port"], offered))
+        lines.append("m=%s %d %s %s" % (group["media"], group["port"], group["proto"], offered))
         for fmt in group["formats"]:
             mapping = "%s/%d" % (fmt["codec"], fmt["clock_rate"])
             if fmt["channels"] is not None:
@@ -1034,6 +1152,20 @@ def render_sdp(streams, seed):
             lines.append("a=rtpmap:%d %s" % (fmt["payload_type"], mapping))
             if fmt["fmtp"]:
                 lines.append("a=fmtp:%d %s" % (fmt["payload_type"], fmt["fmtp"]))
+        for mid in group["mids"]:
+            lines.append("a=mid:%s" % mid)
+        if group["rtcp_mux"]:
+            lines.append("a=rtcp-mux")
+        if group["extension"]:
+            for ext_id, uri in EXTMAP:
+                lines.append("a=extmap:%d %s" % (ext_id, uri))
+        for kind, primary, repair in group["ssrc_groups"]:
+            lines.append("a=ssrc-group:%s %d %d" % (kind.upper() if kind == "fid" else "FEC-FR", primary, repair))
+        if group["crypto"]:
+            lines.append("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:%s" % CRYPTO_INLINE)
+        if group["fingerprint"]:
+            lines.append("a=fingerprint:sha-256 %s" % FINGERPRINT)
+            lines.append("a=setup:actpass")
         if group["rtcp"] is not None:
             lines.append("a=rtcp:%d" % group["rtcp"])
     return ("\r\n".join(lines) + "\r\n").encode("ascii")
@@ -1304,6 +1436,21 @@ def build(scenario, entry, seed):
         streams.append(stream)
     if rtcp_users > 1:
         die("the scenario entry has one RTCP port pair; only one stream can use it")
+    if sum(1 for stream in streams if stream["rtcp_mux"]) > 1:
+        die("one stream sends the muxed RTCP reports")
+    by_key = {stream["key"]: stream for stream in streams}
+    for stream in streams:
+        if not stream["associate"]:
+            continue
+        other = by_key.get(stream["associate"])
+        if other is None:
+            die("%s associate %s is not a stream in this scenario" % (stream["key"], stream["associate"]))
+        stream["protected_ssrc"] = other["endpoint"]["ssrc"]
+        stream["repaired_seq_start"] = other["seq_start"]
+        stream["repaired_pt"] = other["payload_type"]
+    for stream in streams:
+        if stream["rr_ssrc"] is not None and stream["rr_ssrc"] == stream["endpoint"]["ssrc"]:
+            die("%s rr_ssrc is the media SSRC" % stream["key"])
 
     rng = Lcg(seed)
     epoch = scenario["epoch_us"]
@@ -1352,6 +1499,13 @@ def build(scenario, entry, seed):
                 endpoint["ssrc"],
                 item["payload"],
                 marker=item["marker"],
+                extension=packets.packaging_extension(
+                    item["stream"]["extension"],
+                    item.get("ext_index", 0),
+                    item["stream"]["mid"],
+                    item["stream"]["rid"],
+                    item.get("ext_index", 0) * item["stream"]["ptime_us"],
+                ) if item["stream"]["extension"] else b"",
             ),
         })
     rtcp_count = 0
@@ -1400,6 +1554,42 @@ def build(scenario, entry, seed):
             "payload": packets.rtcp_pli(stream["pli"]["sender_ssrc"], endpoint["ssrc"]),
         })
         rtcp_count += 1
+    for stream in streams:
+        if not stream["rtcp_mux"]:
+            continue
+        endpoint = stream["endpoint"]
+        sr_ts = epoch + lead + stream["packets"] * stream["ptime_us"]
+        elapsed = sr_ts - epoch - lead
+        slots = elapsed // stream["ptime_us"]
+        rtp_timestamp = (slots * stream["timestamp_step"]) & 0xFFFFFFFF
+        ntp_sec, ntp_frac = ntp_pair(sr_ts)
+        report = packets.rtcp_sender_report(
+            endpoint["ssrc"],
+            ntp_sec,
+            ntp_frac,
+            rtp_timestamp,
+            stream["packets"],
+            stream["packets"] * stream["payload_bytes"],
+        )
+        units.append({
+            "ts": sr_ts,
+            "tie": 2,
+            "src": endpoint["src_ip"],
+            "dst": endpoint["dst_ip"],
+            "sport": endpoint["src_port"],
+            "dport": endpoint["dst_port"],
+            "payload": report,
+        })
+        units.append({
+            "ts": sr_ts + 1000,
+            "tie": 2,
+            "src": endpoint["dst_ip"],
+            "dst": endpoint["src_ip"],
+            "sport": endpoint["dst_port"],
+            "dport": endpoint["src_port"],
+            "payload": packets.rtcp_receiver_report(stream["rr_ssrc"]),
+        })
+        rtcp_count += 2
 
     units.sort(key=lambda unit: (unit["ts"], unit["tie"], unit["sport"], unit["dport"]))
     frames = []
@@ -1416,7 +1606,9 @@ def build(scenario, entry, seed):
     for stream, sent in zip(streams, sent_by_stream):
         endpoint = stream["endpoint"]
         on_candidate = 0
-        if stream["rtcp_sr"]:
+        if stream["rtcp_mux"]:
+            on_candidate = 2
+        elif stream["rtcp_sr"]:
             media = (endpoint["src_ip"], endpoint["src_port"], endpoint["dst_ip"], endpoint["dst_port"])
             reverse = (endpoint["dst_ip"], endpoint["dst_port"], endpoint["src_ip"], endpoint["src_port"])
             report_flow = (endpoint["src_ip"], stream["rtcp_src"], endpoint["dst_ip"], stream["rtcp_dst"])

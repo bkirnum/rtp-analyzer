@@ -1100,7 +1100,11 @@ realtime_transport_protocol::realtime_transport_protocol(const std::vector<uint8
     ///////////////////////////////////////////////////////////
     // TBD - Parse header extension(s)
     ///////////////////////////////////////////////////////////
-    if (magic_number_.one_byte == 0xBEDE) { //magic word for one byte header
+    // one_byte holds the full 16-bit profile. The two-byte form is 0x1000
+    // with the RFC 8285 application bits in the low nibble (0x1000..0x100F).
+    const uint16_t extension_profile = magic_number_.one_byte;
+    if (extension_profile == 0xBEDE) { //magic word for one byte header
+      extension_form_ = "one-byte";
       size_t size = 0;
       for (int i = extension_size_; i > 1; ) {
         int length;
@@ -1124,24 +1128,25 @@ realtime_transport_protocol::realtime_transport_protocol(const std::vector<uint8
       }
       size_ += extension_size_;
     }
-  else if (magic_number_.two_byte.value == 0x100) {
-      size_t size = 0;
-      for (int i = extension_size_; i > 2; ) {
-          int length;
-          union {
-             struct {
-                uint16_t id : 8;
-                uint16_t length : 8;
-             } fields;
-             uint16_t header;
-          } two_byte;
-
-          two_byte.header = ntohs(*(uint16_t*)&data[start + size_ + size]);
-          if (two_byte.fields.id == 0) continue; //padding
-          length = (two_byte.fields.length + 1);
-         size += length + 2;
-         i -= length + 2;
-       }
+    else if ((extension_profile & 0xFFF0) == 0x1000) {
+      extension_form_ = "two-byte";
+      size_t offset = 0;
+      while (offset < extension_size_) {
+        const uint8_t id = data[start + size_ + offset];
+        if (id == 0) {
+          // Padding is a single zero byte. It must advance or the walk never ends.
+          offset += 1;
+          continue;
+        }
+        if (offset + 2 > extension_size_) {
+          break;
+        }
+        const uint8_t length = data[start + size_ + offset + 1];
+        if (offset + 2u + length > extension_size_) {
+          break;
+        }
+        offset += 2u + length;
+      }
       size_ += extension_size_;
     }
     else {
@@ -1182,6 +1187,7 @@ void realtime_transport_protocol::reset() {
   version_ = 0;
   padding_ = 0;
   extension_ = 0;
+  extension_form_.clear();
   csrc_count_ = 0;
   marker_ = false;
   payload_type_.clear();

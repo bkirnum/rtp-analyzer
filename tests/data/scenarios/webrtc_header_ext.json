@@ -1,0 +1,25 @@
+{
+  "name": "webrtc_header_ext",
+  "description": "Every RTP packet carries a one-byte (0xBEDE) header extension: abs-send-time in 6.18 fixed point advancing with the 20 ms packet clock, a transport-wide CC sequence that increments by one, sdes mid, and sdes rtp-stream-id. The SDP extmap ids match those elements. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 26,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "PCMU",
+      "clock_rate": 8000,
+      "payload_type": 0,
+      "packets": 8,
+      "ptime_us": 20000,
+      "timestamp_step": 160,
+      "payload_bytes": 160,
+      "payload": "opaque",
+      "seq_start": 1000,
+      "extension": "one-byte",
+      "mid": "a",
+      "rid": "hi"
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "name": "webrtc_bundle",
+  "description": "Audio and video on one UDP 5-tuple. SDP offers a=group:BUNDLE with a mid on each m-line. Audio packets use the one-byte header profile (abs-send-time, transport-wide sequence, mid). Video packets use the two-byte profile (those three plus rid). Detect keeps one candidate per SSRC. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 21,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "payload_type": 111,
+      "packets": 8,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "payload": "opus",
+      "seq_start": 1000,
+      "extension": "one-byte",
+      "mid": "a"
+    },
+    {
+      "key": "video",
+      "media": "video",
+      "codec": "VP8",
+      "clock_rate": 90000,
+      "payload_type": 96,
+      "packets": 6,
+      "ptime_us": 40000,
+      "timestamp_step": 3600,
+      "payload_bytes": 40,
+      "payload": "opaque",
+      "seq_start": 2000,
+      "extension": "two-byte",
+      "mid": "v",
+      "rid": "hi"
+    }
+  ]
+}

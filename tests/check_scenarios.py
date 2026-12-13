@@ -163,6 +163,19 @@ def writer_checks(writer):
     fus = writer.h264_fu_a(b"\x44" * 20, 10)
     if len(fus) < 2 or fus[0][:2] != bytes((0x7C, 0x85)) or fus[-1][1] & 0x40 == 0 or fus[0][1] & 0x40:
         return fail("H.264 FU-A did not split the IDR slice")
+    one_byte = writer.packaging_extension("one-byte", 3, "a", None, 60_000)
+    two_byte = writer.packaging_extension("two-byte", 3, "v", "hi", 60_000)
+    if writer.abs_send_time(20_000) != bytes((0x00, 0x14, 0x7A)):
+        return fail("abs-send-time is not 6.18 fixed point of the send offset")
+    # abs-send-time, twcc, mid "v", rid "hi" are 16 bytes, then a zero pad.
+    if one_byte[:2] != b"\xbe\xde" or two_byte[:2] != b"\x10\x00" or len(two_byte) % 4 or two_byte[4 + 16] != 0:
+        return fail("header extension profile, alignment, or two-byte padding is wrong")
+    if writer.rtx_payload(1000, b"\x11") != b"\x03\xe8\x11":
+        return fail("RTX payload is not the original sequence plus the payload")
+    if writer.rtcp_receiver_report(7) != struct.pack(">BBHI", 0x80, 201, 1, 7):
+        return fail("RTCP receiver report is not an 8-byte PT 201 packet")
+    if writer.srtp_payload(b"\x01\x02")[-10:] != b"\xa5" * 10:
+        return fail("SRTP payload is missing the 80-bit tag")
     pli = writer.rtcp_pli(2, 3)
     if pli != struct.pack(">BBHII", 0x81, 206, 2, 2, 3):
         return fail("PLI is not a 12-byte PSFB FMT 1 packet")
@@ -214,11 +227,21 @@ def iter_rtp(blob, payload_types):
         payload = udp[8:struct.unpack_from(">H", udp, 4)[0]]
         if len(payload) < 12 or (payload[0] & 0xC0) != 0x80:
             continue
-        if payload[0] & 0x3F:
+        if payload[0] & 0x0F:
             continue
         pt = payload[1] & 0x7F
         if pt not in payload_types:
             continue
+        header = 12
+        extension = b""
+        if payload[0] & 0x10:
+            if len(payload) < 16:
+                continue
+            words = struct.unpack_from(">H", payload, 14)[0]
+            header = 16 + words * 4
+            if len(payload) < header:
+                continue
+            extension = payload[12:header]
         seq, timestamp, ssrc = struct.unpack_from(">HII", payload, 2)
         found.append({
             "seq": seq,
@@ -227,7 +250,8 @@ def iter_rtp(blob, payload_types):
             "ts_us": sec * 1_000_000 + usec,
             "pt": pt,
             "marker": bool(payload[1] & 0x80),
-            "payload": payload[12:],
+            "payload": payload[header:],
+            "extension": extension,
             "src_ip": ".".join(str(byte) for byte in frame[26:30]),
             "dst_ip": ".".join(str(byte) for byte in frame[30:34]),
             "src_port": struct.unpack_from(">H", udp, 0)[0],
@@ -853,6 +877,218 @@ def check_pli_packet(name, item, rows, pcap):
     return 0
 
 
+def abs_send_time_6_18(offset_us):
+    """Same 24-bit 6.18 encoding as scenario_writer.abs_send_time."""
+    value = (int(offset_us) * (1 << 18) // 1_000_000) & 0xFFFFFF
+    return bytes(((value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF))
+
+
+def extension_ids(block):
+    if len(block) < 4:
+        return None
+    magic, words = struct.unpack_from(">HH", block, 0)
+    body = block[4:]
+    if len(body) != words * 4:
+        return None
+    found = []
+    if magic == 0xBEDE:
+        offset = 0
+        while offset < len(body):
+            if body[offset] == 0:
+                offset += 1
+                continue
+            eid = body[offset] >> 4
+            length = (body[offset] & 0x0F) + 1
+            offset += 1
+            if offset + length > len(body):
+                return None
+            found.append((eid, body[offset:offset + length]))
+            offset += length
+        return "one-byte", found
+    if magic == 0x1000:
+        offset = 0
+        while offset < len(body):
+            if body[offset] == 0:
+                offset += 1
+                continue
+            if offset + 2 > len(body):
+                return None
+            eid = body[offset]
+            length = body[offset + 1]
+            offset += 2
+            if offset + length > len(body):
+                return None
+            found.append((eid, body[offset:offset + length]))
+            offset += length
+        return "two-byte", found
+    return None
+
+
+def check_detected_extension(name, scenario, detected):
+    """The parser must classify 0x100X as two-byte.
+
+    Skipping the block by its length word is what the unrecognized-profile
+    branch does too, so packet counts stay the same if the 0x1000 compare
+    regresses to the old 12-bit bitfield test. header_extension is set only
+    on the recognized branch.
+    """
+    want = {}
+    for item in manifest_streams(name, scenario):
+        profile = item["stream"].get("extension")
+        if profile:
+            want["0x%08x" % item["ssrc"]] = profile
+    if not want:
+        return 0
+    for row in detected.get("candidates", []):
+        expected = want.get(row.get("ssrc"))
+        if not expected:
+            continue
+        if row.get("header_extension") != expected:
+            return fail(
+                "%s %s header extension profile: got %r want %r"
+                % (name, row.get("ssrc"), row.get("header_extension"), expected)
+            )
+    return 0
+
+
+def check_packaging(name, scenario, media, sdp, pcap):
+    streams = scenario["streams"]
+    mids = [stream["mid"] for stream in streams if stream.get("mid")]
+    if len(mids) > 1:
+        if b"a=group:BUNDLE " + " ".join(mids).encode("ascii") not in sdp:
+            return fail("%s SDP is missing the BUNDLE group" % name)
+        for mid in mids:
+            if ("a=mid:%s" % mid).encode("ascii") not in sdp:
+                return fail("%s SDP is missing mid %s" % (name, mid))
+        ports = {(packet["src_port"], packet["dst_port"]) for packet in media}
+        if len(ports) != 1:
+            return fail("%s BUNDLE streams do not share one UDP port pair" % name)
+        if len({packet["ssrc"] for packet in media}) < 2:
+            return fail("%s BUNDLE capture has one SSRC" % name)
+    if any(stream.get("extension") for stream in streams):
+        extmap = (
+            (1, "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time"),
+            (2, "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"),
+            (3, "urn:ietf:params:rtp-hdrext:sdes:mid"),
+            (4, "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id"),
+        )
+        for ext_id, uri in extmap:
+            if ("a=extmap:%d %s" % (ext_id, uri)).encode("ascii") not in sdp:
+                return fail("%s SDP is missing extmap %d" % (name, ext_id))
+        declared = {stream.get("extension") for stream in streams if stream.get("extension")}
+        by_ssrc = {}
+        for packet in media:
+            by_ssrc.setdefault(packet["ssrc"], []).append(packet)
+        bound = {item["ssrc"]: item["stream"] for item in manifest_streams(name, scenario)}
+        saw = set()
+        for ssrc, rows in by_ssrc.items():
+            stream = bound[ssrc]
+            if not stream.get("extension"):
+                continue
+            previous_twcc = 0
+            for index, packet in enumerate(rows):
+                parsed = extension_ids(packet.get("extension", b""))
+                if parsed is None:
+                    return fail("%s RTP packet is missing a header extension" % name)
+                profile, elements = parsed
+                saw.add(profile)
+                if profile != stream["extension"]:
+                    return fail("%s extension profile does not match the stream" % name)
+                ids = [eid for eid, _data in elements]
+                if ids[:2] != [1, 2] or len(elements[0][1]) != 3 or len(elements[1][1]) != 2:
+                    return fail("%s extension ids or lengths do not match abs-send-time and transport-wide CC" % name)
+                if elements[0][1] != abs_send_time_6_18(index * stream["ptime_us"]):
+                    return fail("%s abs-send-time does not advance with the packet clock" % name)
+                twcc = struct.unpack(">H", elements[1][1])[0]
+                if twcc != previous_twcc + 1:
+                    return fail("%s transport-wide sequence is not monotonic" % name)
+                previous_twcc = twcc
+                mid = stream.get("mid", "").encode("ascii")
+                if (3, mid) not in elements:
+                    return fail("%s mid extension does not match the SDP mid" % name)
+                if stream.get("rid"):
+                    rid = stream["rid"].encode("ascii")
+                    if (4, rid) not in elements or len(rid) != len(elements[3][1] if len(elements) > 3 else b""):
+                        return fail("%s rid extension length does not match" % name)
+                if profile == "two-byte":
+                    used = sum(2 + len(data) for _eid, data in elements)
+                    body = packet["extension"][4:]
+                    if used >= len(body) or body[used] != 0:
+                        return fail("%s two-byte extension has no padding byte" % name)
+        if declared - saw:
+            return fail("%s is missing a header-extension profile" % name)
+    if any(stream.get("rtcp_mux") for stream in streams):
+        if b"a=rtcp-mux" not in sdp:
+            return fail("%s SDP is missing a=rtcp-mux" % name)
+        feedback = iter_rtcp_types(pcap)
+        if sorted(item["pt"] for item in feedback) != [200, 201]:
+            return fail("%s muxed RTCP is not one SR and one RR" % name)
+        media_ports = {(packet["src_port"], packet["dst_port"]) for packet in media}
+        for item in feedback:
+            pair = (item["src_port"], item["dst_port"])
+            reverse = (item["dst_port"], item["src_port"])
+            if pair not in media_ports and reverse not in media_ports:
+                return fail("%s RTCP is not on the RTP ports" % name)
+    by_payload = {stream.get("payload", "opaque"): stream for stream in streams}
+    if "rtx" in by_payload and "red" in by_payload and "flexfec" in by_payload:
+        if b" rtx/" not in sdp or b" red/" not in sdp or b"flexfec-03/" not in sdp:
+            return fail("%s SDP does not name RTX, RED, and FlexFEC" % name)
+        if b"a=ssrc-group:FID " not in sdp or b"a=ssrc-group:FEC-FR " not in sdp:
+            return fail("%s SDP does not associate RTX and FlexFEC with the primary" % name)
+        if b"apt=" not in sdp or b"repair-window=" not in sdp:
+            return fail("%s SDP is missing apt or repair-window" % name)
+        primary = next(stream for stream in streams if stream.get("payload") == "opus")
+        rtx = [packet for packet in media if packet["pt"] == by_payload["rtx"]["payload_type"]]
+        red = [packet for packet in media if packet["pt"] == by_payload["red"]["payload_type"]]
+        fec = [packet for packet in media if packet["pt"] == by_payload["flexfec"]["payload_type"]]
+        if not rtx or not red or not fec:
+            return fail("%s is missing an RTX, RED, or FlexFEC packet" % name)
+        if len({packet["ssrc"] for packet in rtx + red + fec}) != 3:
+            return fail("%s RTX, RED, and FlexFEC do not have their own SSRCs" % name)
+        for index, packet in enumerate(rtx):
+            if struct.unpack_from(">H", packet["payload"], 0)[0] != (primary["seq_start"] + index) & 0xFFFF:
+                return fail("%s RTX original sequence does not follow the primary" % name)
+        if any((packet["payload"][0] & 0x80) == 0 or (packet["payload"][0] & 0x7F) != primary["payload_type"] for packet in red):
+            return fail("%s RED packet does not start with a redundant primary block" % name)
+        if any((packet["payload"][0] & 0x40) == 0 or packet["payload"][8] != 1 for packet in fec):
+            return fail("%s FlexFEC packet is not one F=1 protected source" % name)
+    if b"RTP/SAVP" in sdp:
+        if b"a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:" not in sdp:
+            return fail("%s SDP is missing a=crypto" % name)
+        if b"a=fingerprint:sha-256 " not in sdp:
+            return fail("%s SDP is missing a DTLS fingerprint" % name)
+        if any(not packet["payload"].endswith(b"\xa5" * 10) for packet in media):
+            return fail("%s SRTP payload is missing the authentication tag" % name)
+    return 0
+
+
+def iter_rtcp_types(blob):
+    offset = 24
+    found = []
+    while offset + 16 <= len(blob):
+        _sec, _usec, included, _orig = struct.unpack_from("<IIII", blob, offset)
+        offset += 16
+        frame = blob[offset:offset + included]
+        offset += included
+        if len(frame) < 42 or frame[12:14] != b"\x08\x00":
+            continue
+        ihl = (frame[14] & 0x0F) * 4
+        if len(frame) < 14 + ihl + 8 or frame[14 + 9] != 17:
+            continue
+        udp = frame[14 + ihl:]
+        if len(udp) < 8:
+            continue
+        payload = udp[8:struct.unpack_from(">H", udp, 4)[0]]
+        if len(payload) < 4 or (payload[0] & 0xC0) != 0x80 or payload[1] < 192:
+            continue
+        found.append({
+            "pt": payload[1],
+            "src_port": struct.unpack_from(">H", udp, 0)[0],
+            "dst_port": struct.unpack_from(">H", udp, 2)[0],
+        })
+    return found
+
+
 def check_video(name, scenario, media, pcap, sdp):
     bound = manifest_streams(name, scenario)
     widths = []
@@ -907,7 +1143,7 @@ def check_video(name, scenario, media, pcap, sdp):
 def check_sender_reports(name, scenario, pcap):
     expected = []
     for stream in scenario["streams"]:
-        if not stream.get("rtcp_sr"):
+        if not stream.get("rtcp_sr") and not stream.get("rtcp_mux"):
             continue
         slots = stream["packets"]
         rtp_ts = (slots * stream["timestamp_step"]) & 0xFFFFFFFF
@@ -986,6 +1222,9 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
             status = check_video(name, document, media, library["pcap"], library["sdp"])
             if status:
                 return status
+        status = check_packaging(name, document, media, library["sdp"], library["pcap"])
+        if status:
+            return status
         committed_path = SCENARIOS / library["expected_name"]
         if not committed_path.is_file():
             return fail("missing committed expected file %s" % committed_path.name)
@@ -1007,13 +1246,22 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         status = compare_detect(name, "libpcap", native, committed)
         if status:
             return status
+        status = check_detected_extension(name, document, native)
+        if status:
+            return status
         memory = run_json([tool, str(capture), "--memory", "--json"])
         status = compare_detect(name, "memory", memory, committed)
+        if status:
+            return status
+        status = check_detected_extension(name, document, memory)
         if status:
             return status
         if wasm_js:
             wasm = run_json(["node", str(ROOT / "tests" / "wasm_detect.js"), wasm_js, str(capture)])
             status = compare_detect(name, "wasm", wasm, committed)
+            if status:
+                return status
+            status = check_detected_extension(name, document, wasm)
             if status:
                 return status
     return 0

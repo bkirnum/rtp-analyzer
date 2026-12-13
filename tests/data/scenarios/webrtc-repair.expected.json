@@ -1,0 +1,151 @@
+{
+  "detect": {
+    "candidates": [
+      {
+        "clock_rate": 48000,
+        "codec": "opus/48000",
+        "codec_source": "sdp",
+        "dst_ip": "198.51.100.72",
+        "dst_port": 18322,
+        "duration_seconds": 0.100000,
+        "encoding_parameters": "",
+        "first_timestamp": 1700000000.020000,
+        "flags": [],
+        "jitter_seconds": 0.000000,
+        "kind": "rtp",
+        "last_timestamp": 1700000000.120000,
+        "packet_count": 6,
+        "packets_lost_estimate": 0,
+        "payload_types": [
+          {
+            "codec": "opus/48000",
+            "codec_source": "sdp",
+            "packets": 6,
+            "pt": 111
+          }
+        ],
+        "rtcp_packets": 0,
+        "selected_by_default": true,
+        "seq_first": 1000,
+        "seq_last": 1005,
+        "sequence_gaps": 0,
+        "src_ip": "192.0.2.62",
+        "src_port": 18320,
+        "ssrc": "0x0d010001",
+        "suspicious": false,
+        "transport": "udp"
+      },
+      {
+        "clock_rate": 48000,
+        "codec": "rtx/48000",
+        "codec_source": "sdp",
+        "dst_ip": "198.51.100.72",
+        "dst_port": 18322,
+        "duration_seconds": 0.100000,
+        "encoding_parameters": "",
+        "first_timestamp": 1700000000.020000,
+        "flags": [],
+        "jitter_seconds": 0.000000,
+        "kind": "rtp",
+        "last_timestamp": 1700000000.120000,
+        "packet_count": 6,
+        "packets_lost_estimate": 0,
+        "payload_types": [
+          {
+            "codec": "rtx/48000",
+            "codec_source": "sdp",
+            "packets": 6,
+            "pt": 112
+          }
+        ],
+        "rtcp_packets": 0,
+        "selected_by_default": true,
+        "seq_first": 3000,
+        "seq_last": 3005,
+        "sequence_gaps": 0,
+        "src_ip": "192.0.2.62",
+        "src_port": 18320,
+        "ssrc": "0x0d010002",
+        "suspicious": false,
+        "transport": "udp"
+      },
+      {
+        "clock_rate": 48000,
+        "codec": "red/48000",
+        "codec_source": "sdp",
+        "dst_ip": "198.51.100.72",
+        "dst_port": 18322,
+        "duration_seconds": 0.100000,
+        "encoding_parameters": "",
+        "first_timestamp": 1700000000.020000,
+        "flags": [],
+        "jitter_seconds": 0.000000,
+        "kind": "rtp",
+        "last_timestamp": 1700000000.120000,
+        "packet_count": 6,
+        "packets_lost_estimate": 0,
+        "payload_types": [
+          {
+            "codec": "red/48000",
+            "codec_source": "sdp",
+            "packets": 6,
+            "pt": 63
+          }
+        ],
+        "rtcp_packets": 0,
+        "selected_by_default": true,
+        "seq_first": 4000,
+        "seq_last": 4005,
+        "sequence_gaps": 0,
+        "src_ip": "192.0.2.62",
+        "src_port": 18320,
+        "ssrc": "0x0d010003",
+        "suspicious": false,
+        "transport": "udp"
+      },
+      {
+        "clock_rate": 90000,
+        "codec": "flexfec-03/90000",
+        "codec_source": "sdp",
+        "dst_ip": "198.51.100.72",
+        "dst_port": 18322,
+        "duration_seconds": 0.100000,
+        "encoding_parameters": "",
+        "first_timestamp": 1700000000.020000,
+        "flags": [],
+        "jitter_seconds": 0.000000,
+        "kind": "rtp",
+        "last_timestamp": 1700000000.120000,
+        "packet_count": 6,
+        "packets_lost_estimate": 0,
+        "payload_types": [
+          {
+            "codec": "flexfec-03/90000",
+            "codec_source": "sdp",
+            "packets": 6,
+            "pt": 118
+          }
+        ],
+        "rtcp_packets": 0,
+        "selected_by_default": true,
+        "seq_first": 5000,
+        "seq_last": 5005,
+        "sequence_gaps": 0,
+        "src_ip": "192.0.2.62",
+        "src_port": 18320,
+        "ssrc": "0x0d010004",
+        "suspicious": false,
+        "transport": "udp"
+      }
+    ],
+    "dtls_packets": 0,
+    "error": "",
+    "packets_read": 25,
+    "rtcp_packets": 0,
+    "rtp_packets": 24,
+    "sip_packets": 1,
+    "stun_packets": 0
+  },
+  "scenario": "webrtc_repair",
+  "seed": 23
+}

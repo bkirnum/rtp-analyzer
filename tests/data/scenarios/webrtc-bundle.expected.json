@@ -1,0 +1,83 @@
+{
+  "detect": {
+    "candidates": [
+      {
+        "clock_rate": 48000,
+        "codec": "opus/48000",
+        "codec_source": "sdp",
+        "dst_ip": "198.51.100.70",
+        "dst_port": 18302,
+        "duration_seconds": 0.140000,
+        "encoding_parameters": "",
+        "first_timestamp": 1700000000.020000,
+        "flags": [],
+        "jitter_seconds": 0.000000,
+        "kind": "rtp",
+        "last_timestamp": 1700000000.160000,
+        "packet_count": 8,
+        "packets_lost_estimate": 0,
+        "payload_types": [
+          {
+            "codec": "opus/48000",
+            "codec_source": "sdp",
+            "packets": 8,
+            "pt": 111
+          }
+        ],
+        "rtcp_packets": 0,
+        "selected_by_default": true,
+        "seq_first": 1000,
+        "seq_last": 1007,
+        "sequence_gaps": 0,
+        "src_ip": "192.0.2.60",
+        "src_port": 18300,
+        "ssrc": "0x0b0a0001",
+        "suspicious": false,
+        "transport": "udp"
+      },
+      {
+        "clock_rate": 90000,
+        "codec": "VP8/90000",
+        "codec_source": "sdp",
+        "dst_ip": "198.51.100.70",
+        "dst_port": 18302,
+        "duration_seconds": 0.200000,
+        "encoding_parameters": "",
+        "first_timestamp": 1700000000.020000,
+        "flags": [],
+        "jitter_seconds": 0.000000,
+        "kind": "rtp",
+        "last_timestamp": 1700000000.220000,
+        "packet_count": 6,
+        "packets_lost_estimate": 0,
+        "payload_types": [
+          {
+            "codec": "VP8/90000",
+            "codec_source": "sdp",
+            "packets": 6,
+            "pt": 96
+          }
+        ],
+        "rtcp_packets": 0,
+        "selected_by_default": true,
+        "seq_first": 2000,
+        "seq_last": 2005,
+        "sequence_gaps": 0,
+        "src_ip": "192.0.2.60",
+        "src_port": 18300,
+        "ssrc": "0x0b0a0002",
+        "suspicious": false,
+        "transport": "udp"
+      }
+    ],
+    "dtls_packets": 0,
+    "error": "",
+    "packets_read": 15,
+    "rtcp_packets": 0,
+    "rtp_packets": 14,
+    "sip_packets": 1,
+    "stun_packets": 0
+  },
+  "scenario": "webrtc_bundle",
+  "seed": 21
+}

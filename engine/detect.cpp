@@ -86,6 +86,7 @@ struct RtpAccum {
   uint32_t jitter_prev_ts = 0;
   double jitter = 0;
   int jitter_clock = 0;
+  std::string extension_form;
   std::map<uint32_t, bool> seen_ext;
 };
 
@@ -213,6 +214,7 @@ RtpCandidate finish_rtp(RtpAccum& acc, const std::map<std::string, std::map<std:
   candidate.last_timestamp = acc.last_ts;
   candidate.duration_seconds = acc.last_ts - acc.first_ts;
   candidate.rtcp_packets = rtcp_packets;
+  candidate.extension_form = acc.extension_form;
   if (acc.have_seq) {
     candidate.seq_first = acc.seq_base;
     candidate.seq_last = acc.max_seq;
@@ -448,6 +450,11 @@ void feed_packet(DetectSession& session, double capture_time, int link_layer_typ
       clock = clock_rate_of(rtpmap_with_parameters(session.sdp_codecs[dst_port][pt], parameters_for(session.rtpmap_parameters, dst_port, pt)));
     } else if (std::string static_codec; lookup_static_payload_codec(pt, static_codec)) clock = clock_rate_of(static_codec);
     note_jitter(acc, capture_time, rtp->timestamp(), clock);
+    const std::string& form = rtp->extension_form();
+    if (!form.empty()) {
+      if (acc.extension_form.empty()) acc.extension_form = form;
+      else if (acc.extension_form != form) acc.extension_form = "mixed";
+    }
 }
 
 DetectResult finish_detect(DetectSession& session) {
@@ -570,6 +577,9 @@ std::string candidates_to_json(const DetectResult& result) {
     out << "      \"clock_rate\": " << candidate.clock_rate << ",\n";
     out << "      \"encoding_parameters\": " << json_string(candidate.encoding_parameters) << ",\n";
     out << "      \"rtcp_packets\": " << candidate.rtcp_packets << ",\n";
+    if (!candidate.extension_form.empty()) {
+      out << "      \"header_extension\": " << json_string(candidate.extension_form) << ",\n";
+    }
     out << "      \"flags\": [";
     for (size_t f = 0; f < candidate.flags.size(); ++f) {
       if (f) out << ", ";

@@ -63,6 +63,8 @@ struct RtpCandidate {
   // RFC 4566 rtpmap third field. Empty when the rtpmap omits encoding parameters.
   std::string encoding_parameters;
   uint64_t rtcp_packets = 0;
+  // "one-byte" or "two-byte" when the RTP parser recognized that profile.
+  std::string extension_form;
   std::vector<StreamFlag> flags;
   bool suspicious = false;
   bool selected_by_default = true;
