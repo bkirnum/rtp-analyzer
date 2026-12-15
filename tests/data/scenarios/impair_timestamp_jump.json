@@ -1,0 +1,29 @@
+{
+  "name": "impair_timestamp_jump",
+  "description": "Opus whose RTP timestamp jumps forward by 48000 at packet 12. Sequence numbers stay consecutive.",
+  "seed": 39,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 24,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "payload": "opus",
+      "seq_start": 1000,
+      "impairment": {
+        "timestamp_jump": {
+          "at_index": 12,
+          "delta": 48000
+        }
+      }
+    }
+  ]
+}

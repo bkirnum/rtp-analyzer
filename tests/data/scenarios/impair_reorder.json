@@ -1,0 +1,41 @@
+{
+  "name": "impair_reorder",
+  "description": "Opus with three pairs swapped in arrival order. Sequence numbers and timestamps stay on their packets, so several steps go backwards.",
+  "seed": 34,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 24,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "payload": "opus",
+      "seq_start": 1000,
+      "impairment": {
+        "reorder": {
+          "pairs": [
+            [
+              1,
+              4
+            ],
+            [
+              6,
+              9
+            ],
+            [
+              11,
+              14
+            ]
+          ]
+        }
+      }
+    }
+  ]
+}

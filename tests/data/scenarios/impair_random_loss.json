@@ -1,0 +1,29 @@
+{
+  "name": "impair_random_loss",
+  "description": "Opus with independent packet loss. Each packet is kept or dropped from the transform seed at 250000 ppm. The payload seed does not choose the holes.",
+  "seed": 31,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 24,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "payload": "opus",
+      "seq_start": 1000,
+      "impairment": {
+        "random_loss": {
+          "seed": 1,
+          "probability_ppm": 250000
+        }
+      }
+    }
+  ]
+}

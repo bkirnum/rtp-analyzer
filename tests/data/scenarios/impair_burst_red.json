@@ -1,0 +1,46 @@
+{
+  "name": "impair_burst_red",
+  "description": "The Gilbert-Elliott Opus loss, plus one RED packet for each dropped packet. The redundant block is the lost Opus payload.",
+  "seed": 41,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 24,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "payload": "opus",
+      "seq_start": 1000,
+      "impairment": {
+        "gilbert_elliott": {
+          "seed": 1,
+          "p_ppm": 200000,
+          "r_ppm": 400000,
+          "good_loss_ppm": 0,
+          "bad_loss_ppm": 1000000
+        }
+      }
+    },
+    {
+      "key": "red",
+      "media": "audio",
+      "codec": "red",
+      "clock_rate": 48000,
+      "payload_type": 63,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload": "red",
+      "seq_start": 4000,
+      "associate": "audio",
+      "from_mitigation": true,
+      "fmtp": "111/111"
+    }
+  ]
+}

@@ -63,6 +63,16 @@ on one video port with different SSRCs. The payload bytes still come from
 the seed; the headers do not, so the detect metrics stay put when the seed
 changes.
 
+An even audio run may set "impairment". The transforms run after
+packetization, in a fixed order, so a later scenario can stack them:
+clock drift, timestamp jump, sequence wrap, SSRC change, random loss,
+Gilbert-Elliott loss, duplication, reordering, then arrival jitter. Loss
+and jitter draw from the seed inside the transform, not the payload seed,
+so --seed still changes the capture without moving the detect metrics.
+"from_mitigation" on an RTX, RED, ULPFEC, or FlexFEC stream emits one
+repair packet per packet the primary's impairment removed. The primary's
+impairment can change without a new transform.
+
 The expected file's "detect" object is the rtp_detect --json metrics for
 this capture: file counts and one candidate per stream. Floats are written
 at six decimal places. The copies under tests/data/scenarios/ are committed;
@@ -97,7 +107,7 @@ STATIC_FORMATS = {
 }
 AUDIO_PAYLOADS = ("opaque", "opus", "opus_dtx", "opus_fec", "cn")
 VIDEO_PAYLOADS = ("vp8", "vp9", "av1", "h264")
-PACKAGING_PAYLOADS = ("rtx", "red", "flexfec", "srtp")
+PACKAGING_PAYLOADS = ("rtx", "red", "ulpfec", "flexfec", "srtp")
 PAYLOAD_KINDS = AUDIO_PAYLOADS + VIDEO_PAYLOADS + PACKAGING_PAYLOADS
 EXTMAP = (
     (1, "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time"),
@@ -476,6 +486,98 @@ def picture_group_for(layers):
     return ({"temporal": 0, "switch_up": True, "p_diff": ()},)
 
 
+def check_impairment(value, label, packets, ptime_us):
+    """Composable transforms. Keys run in apply_impairments' fixed order."""
+    if not isinstance(value, dict) or not value:
+        die("%s must name at least one transform" % label)
+    allowed = {
+        "clock_drift", "timestamp_jump", "seq_wrap", "ssrc_change",
+        "random_loss", "gilbert_elliott", "duplicate", "reorder", "jitter",
+    }
+    unknown = set(value) - allowed
+    if unknown:
+        die("%s has unknown transforms: %s" % (label, ", ".join(sorted(unknown))))
+    spec = {}
+    if "clock_drift" in value:
+        item = value["clock_drift"]
+        if not isinstance(item, dict):
+            die("%s clock_drift must be an object" % label)
+        spec["clock_drift"] = {"ppm": require_int(item.get("ppm"), label + " clock_drift.ppm", 1, 1_000_000)}
+    if "timestamp_jump" in value:
+        item = value["timestamp_jump"]
+        if not isinstance(item, dict):
+            die("%s timestamp_jump must be an object" % label)
+        at = require_int(item.get("at_index"), label + " timestamp_jump.at_index", 1, packets - 1)
+        delta = require_int(item.get("delta"), label + " timestamp_jump.delta", 1, 1_000_000_000)
+        spec["timestamp_jump"] = {"at_index": at, "delta": delta}
+    if "seq_wrap" in value:
+        item = value["seq_wrap"]
+        if not isinstance(item, dict):
+            die("%s seq_wrap must be an object" % label)
+        lead = require_int(item.get("lead"), label + " seq_wrap.lead", 1, packets - 1)
+        spec["seq_wrap"] = {"lead": lead}
+    if "ssrc_change" in value:
+        item = value["ssrc_change"]
+        if not isinstance(item, dict):
+            die("%s ssrc_change must be an object" % label)
+        at = require_int(item.get("at_index"), label + " ssrc_change.at_index", 1, packets - 1)
+        ssrc = require_int(item.get("ssrc"), label + " ssrc_change.ssrc", 0, 0xFFFFFFFF)
+        spec["ssrc_change"] = {"at_index": at, "ssrc": ssrc}
+    if "random_loss" in value:
+        item = value["random_loss"]
+        if not isinstance(item, dict):
+            die("%s random_loss must be an object" % label)
+        spec["random_loss"] = {
+            "seed": require_int(item.get("seed"), label + " random_loss.seed", 1),
+            "probability_ppm": require_int(item.get("probability_ppm"), label + " random_loss.probability_ppm", 1, 999_999),
+        }
+    if "gilbert_elliott" in value:
+        item = value["gilbert_elliott"]
+        if not isinstance(item, dict):
+            die("%s gilbert_elliott must be an object" % label)
+        spec["gilbert_elliott"] = {
+            "seed": require_int(item.get("seed"), label + " gilbert_elliott.seed", 1),
+            "p_ppm": require_int(item.get("p_ppm"), label + " gilbert_elliott.p_ppm", 0, 1_000_000),
+            "r_ppm": require_int(item.get("r_ppm"), label + " gilbert_elliott.r_ppm", 0, 1_000_000),
+            "good_loss_ppm": require_int(item.get("good_loss_ppm"), label + " gilbert_elliott.good_loss_ppm", 0, 1_000_000),
+            "bad_loss_ppm": require_int(item.get("bad_loss_ppm"), label + " gilbert_elliott.bad_loss_ppm", 0, 1_000_000),
+        }
+    if "duplicate" in value:
+        item = value["duplicate"]
+        if not isinstance(item, dict) or not isinstance(item.get("indexes"), list):
+            die("%s duplicate.indexes must be a list" % label)
+        indexes = []
+        for entry in item["indexes"]:
+            indexes.append(require_int(entry, label + " duplicate.indexes", 0, packets - 1))
+        if not indexes or len(set(indexes)) != len(indexes):
+            die("%s duplicate indexes must be unique" % label)
+        spec["duplicate"] = {"indexes": indexes}
+    if "reorder" in value:
+        item = value["reorder"]
+        if not isinstance(item, dict) or not isinstance(item.get("pairs"), list) or not item["pairs"]:
+            die("%s reorder.pairs must be a non-empty list" % label)
+        pairs = []
+        for entry in item["pairs"]:
+            if not isinstance(entry, list) or len(entry) != 2:
+                die("%s reorder pair must be two indexes" % label)
+            left = require_int(entry[0], label + " reorder.pairs", 0, packets - 1)
+            right = require_int(entry[1], label + " reorder.pairs", 0, packets - 1)
+            if left == right:
+                die("%s reorder pair swaps an index with itself" % label)
+            pairs.append((left, right))
+        spec["reorder"] = {"pairs": pairs}
+    if "jitter" in value:
+        item = value["jitter"]
+        if not isinstance(item, dict):
+            die("%s jitter must be an object" % label)
+        spread = require_int(item.get("spread_us"), label + " jitter.spread_us", 1, max(1, ptime_us // 2 - 1))
+        spec["jitter"] = {
+            "seed": require_int(item.get("seed"), label + " jitter.seed", 1),
+            "spread_us": spread,
+        }
+    return spec
+
+
 def check_stream(stream, index, sdp):
     label = "streams[%d]" % index
     if not isinstance(stream, dict):
@@ -488,6 +590,7 @@ def check_stream(stream, index, sdp):
         "width", "height", "packet_gap_us", "drop_frames", "pli", "spatial_sizes",
         "extension", "mid", "rid", "rtcp_mux", "rr_ssrc", "proto",
         "crypto", "fingerprint", "associate", "group",
+        "impairment", "from_mitigation",
     }
     unknown = set(stream) - fields
     if unknown:
@@ -539,6 +642,11 @@ def check_stream(stream, index, sdp):
         die("%s video payload needs frames" % label)
     if framed and payload not in VIDEO_PAYLOADS:
         die("%s frames need a video payload" % label)
+    from_mitigation = stream.get("from_mitigation", False)
+    if not isinstance(from_mitigation, bool):
+        die("%s from_mitigation must be a boolean" % label)
+    if from_mitigation and payload not in ("rtx", "red", "ulpfec", "flexfec"):
+        die("%s from_mitigation is RTX, RED, ULPFEC, or FlexFEC" % label)
     packets = ptime_us = timestamp_step = payload_bytes = None
     segments = None
     frames = None
@@ -634,6 +742,14 @@ def check_stream(stream, index, sdp):
         if any(name in stream for name in ("packets", "ptime_us", "timestamp_step", "payload_bytes")):
             die("%s segments replace packets, ptime_us, timestamp_step, and payload_bytes" % label)
         segments = [check_segment(item, i, label) for i, item in enumerate(raw_segments)]
+    elif from_mitigation:
+        if "packets" in stream or "payload_bytes" in stream or "drop" in stream:
+            die("%s mitigation transform decides which packets are repaired" % label)
+        for name in ("ptime_us", "timestamp_step"):
+            if name not in stream:
+                die("%s is missing %s" % (label, name))
+        ptime_us = require_int(stream["ptime_us"], label + " ptime_us", 1)
+        timestamp_step = require_int(stream["timestamp_step"], label + " timestamp_step", 0)
     else:
         for name in ("packets", "ptime_us", "timestamp_step", "payload_bytes"):
             if name not in stream:
@@ -654,15 +770,25 @@ def check_stream(stream, index, sdp):
         die("%s drop must be a list of packet indexes" % label)
     if len(set(drop)) != len(drop) or any(item < 0 for item in drop):
         die("%s drop indexes must be unique and non-negative" % label)
-    if not segmented and not framed:
+    if from_mitigation:
+        if drop:
+            die("%s mitigation transform decides which packets are repaired" % label)
+    elif not segmented and not framed:
         if any(item >= packets for item in drop):
             die("%s drop indexes must be unique and inside the stream" % label)
         if len(drop) >= packets:
             die("%s drops every packet" % label)
+    if "impairment" in stream and (segmented or framed or from_mitigation):
+        die("%s impairment is an even packet run" % label)
+    impairment = check_impairment(
+        stream.get("impairment"), label + " impairment", packets, ptime_us,
+    ) if "impairment" in stream else None
+    if impairment and drop:
+        die("%s impairment replaces drop" % label)
     rtcp_sr = stream.get("rtcp_sr", False)
     if not isinstance(rtcp_sr, bool):
         die("%s rtcp_sr must be a boolean" % label)
-    if (segmented or framed) and rtcp_sr:
+    if (segmented or framed or from_mitigation) and rtcp_sr:
         die("%s rtcp_sr is only implemented for an even packet run" % label)
     extension = stream.get("extension")
     if extension is not None and extension not in ("one-byte", "two-byte"):
@@ -707,6 +833,8 @@ def check_stream(stream, index, sdp):
         die("%s group must be fid or fec-fr" % label)
     if group and not associate:
         die("%s group needs associate" % label)
+    if from_mitigation and not associate:
+        die("%s from_mitigation needs associate" % label)
     if payload in PACKAGING_PAYLOADS and (segmented or framed):
         die("%s %s uses an even packet run" % (label, payload))
     if not sdp:
@@ -759,6 +887,8 @@ def check_stream(stream, index, sdp):
         "protected_ssrc": None,
         "repaired_seq_start": None,
         "repaired_pt": None,
+        "impairment": impairment,
+        "from_mitigation": from_mitigation,
     }
 
 
@@ -778,6 +908,144 @@ class Lcg:
     def byte(self):
         self.state = (1664525 * self.state + 1013904223) & 0xFFFFFFFF
         return (self.state >> 24) & 0xFF
+
+
+def unit_ppm(rng):
+    value = 0
+    for _ in range(4):
+        value = (value << 8) | rng.byte()
+    return value % 1_000_000
+
+
+def random_loss_indexes(count, seed, probability_ppm):
+    """Independent drops. The seed belongs to the transform, not the payload."""
+    rng = Lcg(seed)
+    return [index for index in range(count) if unit_ppm(rng) < probability_ppm]
+
+
+def gilbert_elliott_indexes(count, seed, p_ppm, r_ppm, good_loss_ppm, bad_loss_ppm):
+    """Two-state loss. p enters the bad state, r leaves it.
+
+    The packet is lost from the state it is in, then the state may change.
+    A bad state with bad_loss_ppm of 1000000 is a Gilbert burst.
+    """
+    rng = Lcg(seed)
+    bad = False
+    dropped = []
+    for index in range(count):
+        if unit_ppm(rng) < (bad_loss_ppm if bad else good_loss_ppm):
+            dropped.append(index)
+        if unit_ppm(rng) < (r_ppm if bad else p_ppm):
+            bad = not bad
+    return dropped
+
+
+def apply_impairments(stream, items):
+    """Header transforms, then a snapshot, then delivery transforms.
+
+    The snapshot is what a mitigation repairs: sequence and timestamp after
+    clock drift, jumps, wrap, and SSRC change, before loss and reordering.
+    """
+    spec = stream["impairment"]
+    items = [dict(item) for item in items]
+    if "clock_drift" in spec:
+        ppm = spec["clock_drift"]["ppm"]
+        step = stream["timestamp_step"]
+        for item in items:
+            item["timestamp"] = (item["index"] * step * (1_000_000 + ppm) // 1_000_000) & 0xFFFFFFFF
+    if "timestamp_jump" in spec:
+        jump = spec["timestamp_jump"]
+        for item in items:
+            if item["index"] >= jump["at_index"]:
+                item["timestamp"] = (item["timestamp"] + jump["delta"]) & 0xFFFFFFFF
+    if "seq_wrap" in spec:
+        start = (65536 - spec["seq_wrap"]["lead"]) & 0xFFFF
+        for item in items:
+            item["seq"] = (start + item["index"]) & 0xFFFF
+    if "ssrc_change" in spec:
+        change = spec["ssrc_change"]
+        if change["ssrc"] == stream["endpoint"]["ssrc"]:
+            die("%s ssrc_change does not change the SSRC" % stream["key"])
+        for item in items:
+            if item["index"] >= change["at_index"]:
+                item["ssrc"] = change["ssrc"]
+    repair_source = [dict(item) for item in items]
+    if "random_loss" in spec:
+        loss = spec["random_loss"]
+        dropped = set(random_loss_indexes(stream["packets"], loss["seed"], loss["probability_ppm"]))
+        items = [item for item in items if item["index"] not in dropped]
+    if "gilbert_elliott" in spec:
+        loss = spec["gilbert_elliott"]
+        dropped = set(gilbert_elliott_indexes(
+            stream["packets"], loss["seed"], loss["p_ppm"], loss["r_ppm"],
+            loss["good_loss_ppm"], loss["bad_loss_ppm"],
+        ))
+        items = [item for item in items if item["index"] not in dropped]
+    if not items:
+        die("%s impairment left no packets" % stream["key"])
+    if "duplicate" in spec:
+        present = {item["index"] for item in items}
+        extra = spec["duplicate"]["indexes"]
+        if any(index not in present for index in extra):
+            die("%s duplicate index was not delivered" % stream["key"])
+        doubled = []
+        for item in items:
+            doubled.append(item)
+            if item["index"] in extra:
+                copy = dict(item)
+                copy["ts_offset"] = item["ts_offset"] + 500
+                doubled.append(copy)
+        items = doubled
+    if "reorder" in spec:
+        slots = [item["ts_offset"] for item in items]
+        for left, right in spec["reorder"]["pairs"]:
+            if left >= len(items) or right >= len(items):
+                die("%s reorder pair is outside the delivered packets" % stream["key"])
+            items[left], items[right] = items[right], items[left]
+        for item, slot in zip(items, slots):
+            item["ts_offset"] = slot
+    if "jitter" in spec:
+        jitter = spec["jitter"]
+        rng = Lcg(jitter["seed"])
+        spread = jitter["spread_us"]
+        for item in items:
+            item["ts_offset"] += (rng.byte() - 128) * spread // 128
+    return items, repair_source
+
+
+def mitigation_items(primary, source, delivered, repair):
+    """One repair packet for each primary packet the impairment removed."""
+    kept = {item["index"] for item in delivered}
+    lost = [item for item in source if item["index"] not in kept]
+    items = []
+    for number, src in enumerate(lost):
+        kind = repair["payload"]
+        if kind == "rtx":
+            payload = packets.rtx_payload(src["seq"], src["payload"])
+            timestamp = src["timestamp"]
+        elif kind == "red":
+            payload = packets.red_payload(primary["payload_type"], src["payload"], src["payload"], 0)
+            timestamp = src["timestamp"]
+        elif kind == "ulpfec":
+            payload = packets.ulpfec_payload(src["seq"], src["payload"])
+            timestamp = number * repair["timestamp_step"]
+        elif kind == "flexfec":
+            payload = packets.flexfec03_payload(primary["endpoint"]["ssrc"], src["seq"], src["payload"])
+            timestamp = number * repair["timestamp_step"]
+        else:
+            die("%s cannot repair with %s" % (repair["key"], kind))
+        item = make_item(
+            repair,
+            src["ts_offset"] + 1000,
+            repair["seq_start"] + number,
+            timestamp,
+            payload,
+            repair["payload_type"],
+            False,
+        )
+        item["index"] = number
+        items.append(item)
+    return items
 
 
 def fill_payload(rng, size):
@@ -847,6 +1115,7 @@ def expand_uniform(stream, rng):
             False,
         )
         item["ext_index"] = index
+        item["index"] = index
         sent.append(item)
     return sent
 
@@ -1390,6 +1659,31 @@ def candidate_for(stream, sent, rtcp_on_candidate):
     }
 
 
+def candidates_for_sent(stream, sent, rtcp_on_candidate):
+    """One detect candidate per SSRC. An SSRC change is a second candidate."""
+    if not sent:
+        return []
+    groups = {}
+    order = []
+    for item in sent:
+        ssrc = item.get("ssrc", stream["endpoint"]["ssrc"])
+        if ssrc not in groups:
+            groups[ssrc] = []
+            order.append(ssrc)
+        groups[ssrc].append(item)
+    rows = []
+    for ssrc in order:
+        shadow = dict(stream)
+        endpoint = dict(stream["endpoint"])
+        endpoint["ssrc"] = ssrc
+        endpoint["ssrc_text"] = "0x%08x" % ssrc
+        shadow["endpoint"] = endpoint
+        rows.append(candidate_for(
+            shadow, groups[ssrc], rtcp_on_candidate if ssrc == stream["endpoint"]["ssrc"] else 0,
+        ))
+    return rows
+
+
 def ntp_pair(timestamp_us):
     sec, usec = divmod(int(timestamp_us), 1_000_000)
     return sec + NTP_UNIX_OFFSET, (usec << 32) // 1_000_000
@@ -1457,17 +1751,39 @@ def build(scenario, entry, seed):
     lead = SIP_LEAD_US if scenario["sdp"] else 0
     sent_by_stream = []
     rtp_units = []
+    repair_source = {}
     for stream in streams:
+        if stream["from_mitigation"]:
+            sent_by_stream.append(None)
+            continue
         if stream["frames"] is not None:
             sent = expand_video(stream, rng)
         elif stream["segments"] is not None:
             sent = expand_segments(stream, rng)
         else:
             sent = expand_uniform(stream, rng)
+        if stream["impairment"]:
+            sent, repair_source[stream["key"]] = apply_impairments(stream, sent)
+        else:
+            repair_source[stream["key"]] = sent
         for item in sent:
             item["ts"] = epoch + lead + item["ts_offset"]
             rtp_units.append(item)
         sent_by_stream.append(sent)
+    for index, stream in enumerate(streams):
+        if not stream["from_mitigation"]:
+            continue
+        primary = by_key[stream["associate"]]
+        if primary["key"] not in repair_source:
+            die("%s cannot repair another mitigation stream" % stream["key"])
+        if not primary["impairment"]:
+            die("%s mitigation needs an impaired primary" % stream["key"])
+        primary_sent = sent_by_stream[streams.index(primary)]
+        sent = mitigation_items(primary, repair_source[primary["key"]], primary_sent, stream)
+        for item in sent:
+            item["ts"] = epoch + lead + item["ts_offset"]
+            rtp_units.append(item)
+        sent_by_stream[index] = sent
 
     sdp = render_sdp(streams, seed)
     units = []
@@ -1496,7 +1812,7 @@ def build(scenario, entry, seed):
                 item["payload_type"],
                 item["seq"],
                 item["timestamp"],
-                endpoint["ssrc"],
+                item.get("ssrc", endpoint["ssrc"]),
                 item["payload"],
                 marker=item["marker"],
                 extension=packets.packaging_extension(
@@ -1614,7 +1930,7 @@ def build(scenario, entry, seed):
             report_flow = (endpoint["src_ip"], stream["rtcp_src"], endpoint["dst_ip"], stream["rtcp_dst"])
             if report_flow in (media, reverse):
                 on_candidate = 1
-        candidates.append(candidate_for(stream, sent, on_candidate))
+        candidates.extend(candidates_for_sent(stream, sent, on_candidate))
     candidates.sort(key=lambda row: (row["first_timestamp"], row["key"]))
     expected = {
         "detect": {

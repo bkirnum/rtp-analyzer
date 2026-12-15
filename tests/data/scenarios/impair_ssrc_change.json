@@ -1,0 +1,29 @@
+{
+  "name": "impair_ssrc_change",
+  "description": "Opus that changes SSRC at packet 12. Sequence numbers and timestamps continue. Detect sees two candidates on the same ports.",
+  "seed": 37,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 24,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "payload": "opus",
+      "seq_start": 1000,
+      "impairment": {
+        "ssrc_change": {
+          "at_index": 12,
+          "ssrc": 285278216
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "name": "impair_seq_wrap",
+  "description": "Opus whose sequence starts six packets before 65536 and continues through 0. Timestamps stay on the 20 ms clock.",
+  "seed": 38,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 24,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "payload": "opus",
+      "seq_start": 1000,
+      "impairment": {
+        "seq_wrap": {
+          "lead": 6
+        }
+      }
+    }
+  ]
+}

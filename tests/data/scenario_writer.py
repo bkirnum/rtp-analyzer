@@ -202,6 +202,21 @@ def red_payload(block_pt, redundant, primary, timestamp_offset):
     return header + redundant + bytes((block_pt,)) + primary
 
 
+def ulpfec_payload(base_seq, repair):
+    """RFC 5109 short mask. Bit 0 protects `base_seq` and no other sequence.
+
+    L is clear, so the mask is 16 bits at the end of the 14-byte header.
+    The recovery fields stay zero; the mask is what a receiver classifies.
+    """
+    if isinstance(base_seq, bool) or not isinstance(base_seq, int):
+        raise ValueError("ULPFEC base sequence must be an integer")
+    packet = bytearray(14)
+    packet[2] = (base_seq >> 8) & 0xFF
+    packet[3] = base_seq & 0xFF
+    packet[12] = 0x80
+    return bytes(packet) + bytes(repair)
+
+
 def flexfec03_payload(protected_ssrc, base_seq, repair):
     """One flexfec-03 packet, F=1, one protected SSRC, one row of one packet."""
     if isinstance(protected_ssrc, bool) or not isinstance(protected_ssrc, int):

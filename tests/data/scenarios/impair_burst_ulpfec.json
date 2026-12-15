@@ -1,0 +1,45 @@
+{
+  "name": "impair_burst_ulpfec",
+  "description": "The Gilbert-Elliott Opus loss, plus one ULPFEC packet per dropped packet. The short mask protects only that sequence.",
+  "seed": 42,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 24,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "payload": "opus",
+      "seq_start": 1000,
+      "impairment": {
+        "gilbert_elliott": {
+          "seed": 1,
+          "p_ppm": 200000,
+          "r_ppm": 400000,
+          "good_loss_ppm": 0,
+          "bad_loss_ppm": 1000000
+        }
+      }
+    },
+    {
+      "key": "fec",
+      "media": "audio",
+      "codec": "ulpfec",
+      "clock_rate": 90000,
+      "payload_type": 117,
+      "ptime_us": 20000,
+      "timestamp_step": 1800,
+      "payload": "ulpfec",
+      "seq_start": 5000,
+      "associate": "audio",
+      "from_mitigation": true
+    }
+  ]
+}

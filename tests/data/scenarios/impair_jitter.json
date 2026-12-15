@@ -1,0 +1,29 @@
+{
+  "name": "impair_jitter",
+  "description": "Opus whose capture times move by a seeded offset smaller than the 20 ms pacing, so arrivals jitter and the sequence stays in order.",
+  "seed": 33,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 24,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "payload": "opus",
+      "seq_start": 1000,
+      "impairment": {
+        "jitter": {
+          "seed": 1,
+          "spread_us": 3000
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "name": "impair_drift",
+  "description": "Opus whose RTP clock runs 25000 ppm fast. Capture pacing stays 20 ms, so the timestamp step is no longer 960.",
+  "seed": 36,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 24,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "payload": "opus",
+      "seq_start": 1000,
+      "impairment": {
+        "clock_drift": {
+          "ppm": 25000
+        }
+      }
+    }
+  ]
+}

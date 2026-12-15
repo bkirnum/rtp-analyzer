@@ -201,6 +201,127 @@
       "ports": {
         "audio": [18330, 18332]
       }
+    },
+    "impair_random_loss": {
+      "path": "impair-random-loss.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.80:18400|198.51.100.90:18402|0x11010001"
+      },
+      "ports": {
+        "audio": [18400, 18402]
+      }
+    },
+    "impair_burst_loss": {
+      "path": "impair-burst-loss.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.81:18410|198.51.100.91:18412|0x11010002"
+      },
+      "ports": {
+        "audio": [18410, 18412]
+      }
+    },
+    "impair_jitter": {
+      "path": "impair-jitter.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.82:18420|198.51.100.92:18422|0x11010003"
+      },
+      "ports": {
+        "audio": [18420, 18422]
+      }
+    },
+    "impair_reorder": {
+      "path": "impair-reorder.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.83:18430|198.51.100.93:18432|0x11010004"
+      },
+      "ports": {
+        "audio": [18430, 18432]
+      }
+    },
+    "impair_duplicate": {
+      "path": "impair-duplicate.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.84:18440|198.51.100.94:18442|0x11010005"
+      },
+      "ports": {
+        "audio": [18440, 18442]
+      }
+    },
+    "impair_drift": {
+      "path": "impair-drift.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.85:18450|198.51.100.95:18452|0x11010006"
+      },
+      "ports": {
+        "audio": [18450, 18452]
+      }
+    },
+    "impair_ssrc_change": {
+      "path": "impair-ssrc-change.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.86:18460|198.51.100.96:18462|0x11010007"
+      },
+      "ports": {
+        "audio": [18460, 18462]
+      }
+    },
+    "impair_seq_wrap": {
+      "path": "impair-seq-wrap.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.87:18470|198.51.100.97:18472|0x11010009"
+      },
+      "ports": {
+        "audio": [18470, 18472]
+      }
+    },
+    "impair_timestamp_jump": {
+      "path": "impair-timestamp-jump.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.88:18480|198.51.100.98:18482|0x1101000a"
+      },
+      "ports": {
+        "audio": [18480, 18482]
+      }
+    },
+    "impair_burst_rtx": {
+      "path": "impair-burst-rtx.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.89:18490|198.51.100.99:18492|0x1101000b",
+        "rtx": "udp|192.0.2.89:18490|198.51.100.99:18492|0x11020001"
+      },
+      "ports": {
+        "audio": [18490, 18492]
+      }
+    },
+    "impair_burst_red": {
+      "path": "impair-burst-red.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.90:18500|198.51.100.100:18502|0x1101000c",
+        "red": "udp|192.0.2.90:18500|198.51.100.100:18502|0x11020002"
+      },
+      "ports": {
+        "audio": [18500, 18502]
+      }
+    },
+    "impair_burst_ulpfec": {
+      "path": "impair-burst-ulpfec.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.91:18510|198.51.100.101:18512|0x1101000d",
+        "fec": "udp|192.0.2.91:18510|198.51.100.101:18512|0x11020003"
+      },
+      "ports": {
+        "audio": [18510, 18512]
+      }
+    },
+    "impair_burst_flexfec": {
+      "path": "impair-burst-flexfec.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.92:18520|198.51.100.102:18522|0x1101000e",
+        "fec": "udp|192.0.2.92:18520|198.51.100.102:18522|0x11020004"
+      },
+      "ports": {
+        "audio": [18520, 18522]
+      }
     }
   }
 }

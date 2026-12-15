@@ -172,6 +172,9 @@ def writer_checks(writer):
         return fail("header extension profile, alignment, or two-byte padding is wrong")
     if writer.rtx_payload(1000, b"\x11") != b"\x03\xe8\x11":
         return fail("RTX payload is not the original sequence plus the payload")
+    fec = writer.ulpfec_payload(1000, b"\x22")
+    if len(fec) < 14 or fec[0] & 0x40 or fec[2:4] != b"\x03\xe8" or fec[12:14] != b"\x80\x00":
+        return fail("ULPFEC short mask does not protect only its base sequence")
     if writer.rtcp_receiver_report(7) != struct.pack(">BBHI", 0x80, 201, 1, 7):
         return fail("RTCP receiver report is not an 8-byte PT 201 packet")
     if writer.srtp_payload(b"\x01\x02")[-10:] != b"\xa5" * 10:
@@ -951,6 +954,145 @@ def check_detected_extension(name, scenario, detected):
     return 0
 
 
+def dropped_indexes(gen, stream):
+    spec = stream.get("impairment") or {}
+    count = stream["packets"]
+    if "random_loss" in spec:
+        loss = spec["random_loss"]
+        return gen.random_loss_indexes(count, loss["seed"], loss["probability_ppm"])
+    if "gilbert_elliott" in spec:
+        loss = spec["gilbert_elliott"]
+        return gen.gilbert_elliott_indexes(
+            count, loss["seed"], loss["p_ppm"], loss["r_ppm"], loss["good_loss_ppm"], loss["bad_loss_ppm"],
+        )
+    return None
+
+
+def check_impairments(name, scenario, media, sdp, gen):
+    """The capture has to show the transform, not only the detect model of it."""
+    bound = {item["stream"]["key"]: item for item in manifest_streams(name, scenario)}
+    for stream in scenario["streams"]:
+        spec = stream.get("impairment")
+        if not spec:
+            continue
+        rows = [packet for packet in media if packet["pt"] == stream["payload_type"]]
+        status = check_one_impairment(name, stream, rows, bound[stream["key"]]["ssrc"], gen)
+        if status:
+            return status
+    for repair in scenario["streams"]:
+        if not repair.get("from_mitigation"):
+            continue
+        primary = next(stream for stream in scenario["streams"] if stream["key"] == repair["associate"])
+        status = check_one_mitigation(name, primary, repair, media, sdp, gen)
+        if status:
+            return status
+    return 0
+
+
+def check_one_impairment(name, stream, rows, ssrc, gen):
+    spec = stream["impairment"]
+    count = stream["packets"]
+    step = stream["timestamp_step"]
+    start = stream["seq_start"]
+    dropped = dropped_indexes(gen, stream)
+    if dropped is not None:
+        if not dropped or len(dropped) >= count:
+            return fail("%s loss dropped none or all of the packets" % name)
+        if "gilbert_elliott" in spec and not any(b == a + 1 for a, b in zip(dropped, dropped[1:])):
+            return fail("%s Gilbert-Elliott loss has no consecutive burst" % name)
+        missing = [index for index in range(count) if not any(packet["seq"] == (start + index) & 0xFFFF for packet in rows)]
+        if missing != dropped:
+            return fail("%s dropped indexes %s, want %s" % (name, missing, dropped))
+        for packet in rows:
+            index = (packet["seq"] - start) & 0xFFFF
+            if packet["timestamp"] != (index * step) & 0xFFFFFFFF:
+                return fail("%s loss changed a media timestamp" % name)
+    if "jitter" in spec:
+        if [packet["seq"] for packet in rows] != [(start + index) & 0xFFFF for index in range(count)]:
+            return fail("%s jitter changed the sequence" % name)
+        deltas = [rows[index]["ts_us"] - rows[index - 1]["ts_us"] for index in range(1, len(rows))]
+        if any(delta <= 0 for delta in deltas) or len(set(deltas)) < 2:
+            return fail("%s jitter did not move arrivals while keeping order" % name)
+    if "reorder" in spec:
+        want = [(start + index) & 0xFFFF for index in range(count)]
+        got = [packet["seq"] for packet in rows]
+        backward = sum(1 for left, right in zip(got, got[1:]) if (right - left) & 0xFFFF >= 0x8000)
+        if sorted(got) != sorted(want) or got == want or backward < 3:
+            return fail("%s reorder is not a permutation with 3 backward steps" % name)
+    if "duplicate" in spec:
+        wanted = sorted((start + index) & 0xFFFF for index in spec["duplicate"]["indexes"])
+        found = sorted(seq for seq in {packet["seq"] for packet in rows} if sum(packet["seq"] == seq for packet in rows) > 1)
+        if found != wanted:
+            return fail("%s duplicated sequences %s, want %s" % (name, found, wanted))
+    if "clock_drift" in spec:
+        ppm = spec["clock_drift"]["ppm"]
+        for index, packet in enumerate(rows):
+            want_ts = (index * step * (1_000_000 + ppm) // 1_000_000) & 0xFFFFFFFF
+            if packet["seq"] != (start + index) & 0xFFFF or packet["timestamp"] != want_ts:
+                return fail("%s clock drift timestamp does not follow the ppm" % name)
+    if "seq_wrap" in spec:
+        origin = (65536 - spec["seq_wrap"]["lead"]) & 0xFFFF
+        for index, packet in enumerate(rows):
+            if packet["seq"] != (origin + index) & 0xFFFF or packet["timestamp"] != (index * step) & 0xFFFFFFFF:
+                return fail("%s sequence wrap did not start just below 65536" % name)
+        if not any(packet["seq"] == 65535 for packet in rows) or not any(packet["seq"] == 0 for packet in rows):
+            return fail("%s sequence did not pass 65535" % name)
+    if "timestamp_jump" in spec:
+        at = spec["timestamp_jump"]["at_index"]
+        delta = spec["timestamp_jump"]["delta"]
+        for index, packet in enumerate(rows):
+            extra = delta if index >= at else 0
+            if packet["seq"] != (start + index) & 0xFFFF or packet["timestamp"] != (index * step + extra) & 0xFFFFFFFF:
+                return fail("%s timestamp jump is not one forward step" % name)
+    if "ssrc_change" in spec:
+        at = spec["ssrc_change"]["at_index"]
+        new = spec["ssrc_change"]["ssrc"]
+        if [packet["ssrc"] for packet in rows[:at]] != [ssrc] * at:
+            return fail("%s SSRC change moved the first packets" % name)
+        if [packet["ssrc"] for packet in rows[at:]] != [new] * (count - at):
+            return fail("%s SSRC change did not switch at packet %s" % (name, at))
+    return 0
+
+
+def check_one_mitigation(name, primary, repair, media, sdp, gen):
+    dropped = dropped_indexes(gen, primary)
+    if not dropped:
+        return fail("%s mitigation has no lost packets to repair" % name)
+    seqs = [(primary["seq_start"] + index) & 0xFFFF for index in dropped]
+    rows = [packet for packet in media if packet["pt"] == repair["payload_type"]]
+    if len(rows) != len(seqs):
+        return fail("%s repair packet count is %s, want %s" % (name, len(rows), len(seqs)))
+    kind = repair.get("payload")
+    if kind == "rtx":
+        osn = [struct.unpack_from(">H", packet["payload"], 0)[0] for packet in rows]
+        if osn != seqs or b"apt=" not in sdp or b"a=ssrc-group:FID " not in sdp:
+            return fail("%s RTX does not retransmit the lost sequences" % name)
+    elif kind == "red":
+        pt = primary["payload_type"]
+        if any((packet["payload"][0] & 0x80) == 0 or (packet["payload"][0] & 0x7F) != pt for packet in rows):
+            return fail("%s RED packet does not carry the lost payload" % name)
+        if b" red/" not in sdp:
+            return fail("%s SDP does not name RED" % name)
+    elif kind == "ulpfec":
+        for packet, seq in zip(rows, seqs):
+            base = struct.unpack_from(">H", packet["payload"], 2)[0]
+            mask = struct.unpack_from(">H", packet["payload"], 12)[0]
+            if packet["payload"][0] & 0x40 or base != seq or mask != 0x8000:
+                return fail("%s ULPFEC mask does not cover the lost sequence" % name)
+        if b" ulpfec/" not in sdp:
+            return fail("%s SDP does not name ULPFEC" % name)
+    elif kind == "flexfec":
+        for packet, seq in zip(rows, seqs):
+            base = struct.unpack_from(">H", packet["payload"], 16)[0]
+            if (packet["payload"][0] & 0x40) == 0 or base != seq:
+                return fail("%s FlexFEC does not protect the lost sequence" % name)
+        if b"flexfec-03/" not in sdp or b"a=ssrc-group:FEC-FR " not in sdp or b"repair-window=" not in sdp:
+            return fail("%s SDP does not associate FlexFEC" % name)
+    else:
+        return fail("%s mitigation payload is not RTX, RED, ULPFEC, or FlexFEC" % name)
+    return 0
+
+
 def check_packaging(name, scenario, media, sdp, pcap):
     streams = scenario["streams"]
     mids = [stream["mid"] for stream in streams if stream.get("mid")]
@@ -1209,7 +1351,7 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         if status:
             return status
         media = iter_rtp(library["pcap"], scenario_pts(document))
-        if len(document["streams"]) == 1 and "frames" not in document["streams"][0]:
+        if len(document["streams"]) == 1 and "frames" not in document["streams"][0] and not document["streams"][0].get("impairment"):
             status = check_uniform_clock(name, document["streams"][0], media)
             if status:
                 return status
@@ -1222,6 +1364,9 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
             status = check_video(name, document, media, library["pcap"], library["sdp"])
             if status:
                 return status
+        status = check_impairments(name, document, media, library["sdp"], gen)
+        if status:
+            return status
         status = check_packaging(name, document, media, library["sdp"], library["pcap"])
         if status:
             return status
