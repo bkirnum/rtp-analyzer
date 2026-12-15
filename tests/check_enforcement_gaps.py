@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Seeded cases for the hygiene scan and the manifest port scan.
 
-Seed 42 puts '::' in an RTP payload. Those bytes are not an IPv6 address.
+The check plants '::' in an RTP payload. Those bytes are not an IPv6 address.
 The hygiene fix scans SIP and SDP text only, skips binary RTP and RTCP,
 and still checks every IP header against RFC 5737 and RFC 3849.
+A generated scenario capture does not have to contain that marker.
 
 A manifest port written as a whole number inside a list or a tuple has to
 fail. A longer number that only contains those digits has to pass. The same
@@ -224,18 +225,29 @@ def check_committed(hygiene, manifest):
 
 
 def check_seed(hygiene):
+    # Plant the false positive in the payload this check builds. A scenario
+    # capture is not required to contain '::': loss can drop the only packet
+    # whose opaque bytes happened to include that pair.
+    marker = seeded_payload(SEED, 160)
+    if b"::" not in marker or marker not in binary_pcap():
+        return fail(
+            "seed %d did not plant '::' in the RTP payload. "
+            "The fix is to keep that false positive in the payload this check builds."
+            % SEED
+        )
+    as_text = hygiene.payload_problems(marker)
+    if not any(problem.startswith(":: is not a documentation address") for problem in as_text):
+        return fail(
+            "the planted '::' was not reported when the RTP payload was scanned as text. "
+            "The fix is to keep those bytes a non-documentation IPv6 literal, "
+            "so this check still fails if binary RTP is scanned.\n" + "\n".join(as_text)
+        )
     gen = load(ROOT / "tests" / "data" / "generate_scenario.py", "generate_scenario_seed")
     folder = ROOT / "tests" / "data" / "scenarios"
     for path in sorted(folder.glob("*.json")):
         if path.name.endswith(".expected.json"):
             continue
         generated = gen.generate(path, SEED)
-        if b"::" not in generated["pcap"]:
-            return fail(
-                "%s seed %d has no '::' in the capture. "
-                "The fix is to keep this seeded RTP false positive covered."
-                % (path.stem, SEED)
-            )
         problems = problems_for(hygiene, generated["pcap"])
         if problems:
             return fail(
