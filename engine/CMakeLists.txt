@@ -94,6 +94,9 @@ target_link_libraries(rtp_detect_core PUBLIC PkgConfig::PCAP Threads::Threads)
 add_executable(rtp_detect "${CMAKE_CURRENT_SOURCE_DIR}/../tools/rtp_detect.cpp")
 target_link_libraries(rtp_detect PRIVATE rtp_detect_core)
 
+add_executable(padding_test "${CMAKE_CURRENT_SOURCE_DIR}/../tests/padding_test.cpp")
+target_link_libraries(padding_test PRIVATE rtp_detect_core)
+
 add_executable(rtp_process "${CMAKE_CURRENT_SOURCE_DIR}/../tools/rtp_process.cpp")
 target_link_libraries(rtp_process PRIVATE rtp_analyzer)
 
@@ -175,6 +178,10 @@ add_test(
   NAME synthetic_scenarios
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_scenarios.py"
           "$<TARGET_FILE:rtp_detect>"
+)
+add_test(
+  NAME padding_accounting
+  COMMAND "$<TARGET_FILE:padding_test>"
 )
 add_test(
   NAME sdp_parse

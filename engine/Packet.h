@@ -354,6 +354,8 @@ public:
 
   uint8_t  version() { return version_; };
   bool           padding() { return padding_; };
+  // "probe", "trailer", "malformed", or empty when the P bit is clear.
+  const std::string& padding_form() const { return padding_form_; };
   bool           extension() { return extension_; };
   // "one-byte", "two-byte", or empty when the profile was not recognized.
   const std::string& extension_form() const { return extension_form_; };
@@ -367,6 +369,7 @@ public:
 protected:
   uint8_t  version_;
   bool           padding_;
+  std::string    padding_form_;
   bool           extension_;
   std::string    extension_form_;
   unsigned   csrc_count_;

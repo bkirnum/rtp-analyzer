@@ -41,6 +41,7 @@ jobs:
           python3 tests/check_synthetic_call.py build/rtp_detect "$SYNTHETIC_CALL"
           python3 tests/check_synthetic_rtp.py build/rtp_detect
           python3 tests/check_scenarios.py build/rtp_detect
+          ctest --test-dir build -R padding_accounting
           python3 tests/check_sdp_parse.py build/rtp_detect
           python3 tests/check_process.py build/rtp_process "$SYNTHETIC_CALL"
           python3 tests/check_process_robust.py build/rtp_process

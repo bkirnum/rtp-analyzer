@@ -65,6 +65,16 @@ struct RtpCandidate {
   uint64_t rtcp_packets = 0;
   // "one-byte" or "two-byte" when the RTP parser recognized that profile.
   std::string extension_form;
+  // Set when this candidate carried RTP padding. Probe bytes are padding-only
+  // packets. Padding bytes are a trailer on a packet that also has media.
+  // Neither is media. Bitrate is bytes*8/duration, or 0 when duration is 0.
+  // probe_bytes, padding_bytes, and media_bytes count RTP payload only, without headers.
+  uint64_t media_bytes = 0;
+  uint64_t probe_bytes = 0;
+  uint64_t padding_bytes = 0;
+  uint64_t padding_malformed = 0;
+  double media_bitrate_bps = 0;
+  double probe_bitrate_bps = 0;
   std::vector<StreamFlag> flags;
   bool suspicious = false;
   bool selected_by_default = true;

@@ -1,0 +1,27 @@
+{
+  "name": "pad_probe",
+  "description": "Opus with a padding-only bandwidth probe after every media packet, on the same SSRC and sequence. The probes are not media and are not loss.",
+  "seed": 51,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 8,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "payload": "opus",
+      "seq_start": 1000,
+      "padding": {
+        "kind": "probe",
+        "bytes": 16
+      }
+    }
+  ]
+}

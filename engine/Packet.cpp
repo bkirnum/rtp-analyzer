@@ -1165,20 +1165,22 @@ realtime_transport_protocol::realtime_transport_protocol(const std::vector<uint8
   payload_size_ = size - size_; //size of application layer - size of application layer header (RTP header)
 
   if (padding_) {
-    // Padding count is last byte of payload.
+    // RFC 3550: the last octet is the padding count, including itself.
+    // A zero count, or a count past the end of the payload, is malformed.
+    // Those packets keep their payload so a bad count is not a probe and
+    // is not erased media. A count that covers the whole payload is a
+    // padding-only bandwidth probe.
     padding_size_ = static_cast<int>(data[start + size - 1]);
-    // Don't adjust payload size in case packet is encrypted, padding count is invalid.
     if (!global_options_.disable_media_generation) {
-       if (padding_size_ > 0) {
-          payload_size_ -= padding_size_;
-          if (payload_size_ <= 0) {
-             payload_size_ = 0; // All padding
-          } else if (payload_size_ == 3) {
-             payload_size_ = payload_size_; // MALFORMED
-          }
-       } else {
-          payload_size_ = payload_size_; // MALFORMED
-       }
+      if (padding_size_ <= 0 || padding_size_ > payload_size_) {
+        padding_form_ = "malformed";
+      } else if (padding_size_ == payload_size_) {
+        padding_form_ = "probe";
+        payload_size_ = 0;
+      } else {
+        padding_form_ = "trailer";
+        payload_size_ -= padding_size_;
+      }
     }
   }
 }
@@ -1186,6 +1188,8 @@ realtime_transport_protocol::realtime_transport_protocol(const std::vector<uint8
 void realtime_transport_protocol::reset() {
   version_ = 0;
   padding_ = 0;
+  padding_form_.clear();
+  padding_size_ = 0;
   extension_ = 0;
   extension_form_.clear();
   csrc_count_ = 0;

@@ -1,0 +1,43 @@
+{
+  "name": "pad_rtx_probe",
+  "description": "Opus plus an RTX stream whose packets are padding-only probes. RTX uses apt and an FID group. The probes stay on the RTX SSRC.",
+  "seed": 52,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 8,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "payload": "opus",
+      "seq_start": 1000
+    },
+    {
+      "key": "rtx",
+      "media": "audio",
+      "codec": "rtx",
+      "clock_rate": 48000,
+      "payload_type": 112,
+      "fmtp": "apt=111",
+      "packets": 8,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 16,
+      "payload": "opaque",
+      "seq_start": 3000,
+      "associate": "audio",
+      "group": "fid",
+      "padding": {
+        "kind": "only",
+        "bytes": 16
+      }
+    }
+  ]
+}

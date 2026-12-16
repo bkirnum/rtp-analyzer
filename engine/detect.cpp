@@ -87,6 +87,10 @@ struct RtpAccum {
   double jitter = 0;
   int jitter_clock = 0;
   std::string extension_form;
+  uint64_t media_bytes = 0;
+  uint64_t probe_bytes = 0;
+  uint64_t padding_bytes = 0;
+  uint64_t padding_malformed = 0;
   std::map<uint32_t, bool> seen_ext;
 };
 
@@ -274,6 +278,17 @@ RtpCandidate finish_rtp(RtpAccum& acc, const std::map<std::string, std::map<std:
   if (acc.ts_steps > 0 && acc.backward_ts * 10 > acc.ts_steps && acc.backward_ts > 2) {
     add_flag(candidate, "ts_non_monotonic", "RTP timestamps go backwards on more than a tenth of the steps");
   }
+  candidate.media_bytes = acc.media_bytes;
+  candidate.probe_bytes = acc.probe_bytes;
+  candidate.padding_bytes = acc.padding_bytes;
+  candidate.padding_malformed = acc.padding_malformed;
+  if (candidate.duration_seconds > 0.0) {
+    candidate.media_bitrate_bps = static_cast<double>(acc.media_bytes) * 8.0 / candidate.duration_seconds;
+    candidate.probe_bitrate_bps = static_cast<double>(acc.probe_bytes) * 8.0 / candidate.duration_seconds;
+  }
+  if (acc.padding_malformed > 0) {
+    add_flag(candidate, "padding_malformed", "RTP padding length is zero or larger than the payload");
+  }
   candidate.suspicious = !candidate.flags.empty();
   candidate.selected_by_default = !candidate.suspicious;
   return candidate;
@@ -449,11 +464,27 @@ void feed_packet(DetectSession& session, double capture_time, int link_layer_typ
     if (session.sdp_codecs.count(dst_port) && session.sdp_codecs[dst_port].count(pt)) {
       clock = clock_rate_of(rtpmap_with_parameters(session.sdp_codecs[dst_port][pt], parameters_for(session.rtpmap_parameters, dst_port, pt)));
     } else if (std::string static_codec; lookup_static_payload_codec(pt, static_codec)) clock = clock_rate_of(static_codec);
-    note_jitter(acc, capture_time, rtp->timestamp(), clock);
+    // Padding-only probes reuse a media timestamp but arrive later. They are
+    // not media timing, so they do not move jitter.
+    if (rtp->padding_form() != "probe") {
+      note_jitter(acc, capture_time, rtp->timestamp(), clock);
+    }
     const std::string& form = rtp->extension_form();
     if (!form.empty()) {
       if (acc.extension_form.empty()) acc.extension_form = form;
       else if (acc.extension_form != form) acc.extension_form = "mixed";
+    }
+    const std::string& pad = rtp->padding_form();
+    if (pad == "probe") {
+      acc.probe_bytes += static_cast<uint64_t>(rtp->padding_size());
+    } else if (pad == "trailer") {
+      acc.media_bytes += rtp->payload_size();
+      acc.padding_bytes += static_cast<uint64_t>(rtp->padding_size());
+    } else if (pad == "malformed") {
+      acc.padding_malformed++;
+      acc.media_bytes += rtp->payload_size();
+    } else {
+      acc.media_bytes += rtp->payload_size();
     }
 }
 
@@ -579,6 +610,13 @@ std::string candidates_to_json(const DetectResult& result) {
     out << "      \"rtcp_packets\": " << candidate.rtcp_packets << ",\n";
     if (!candidate.extension_form.empty()) {
       out << "      \"header_extension\": " << json_string(candidate.extension_form) << ",\n";
+    }
+    if (candidate.probe_bytes || candidate.padding_bytes || candidate.padding_malformed) {
+      out << "      \"media_bytes\": " << candidate.media_bytes << ",\n";
+      out << "      \"padding_bytes\": " << candidate.padding_bytes << ",\n";
+      out << "      \"probe_bytes\": " << candidate.probe_bytes << ",\n";
+      out << "      \"media_bitrate_bps\": " << candidate.media_bitrate_bps << ",\n";
+      out << "      \"probe_bitrate_bps\": " << candidate.probe_bitrate_bps << ",\n";
     }
     out << "      \"flags\": [";
     for (size_t f = 0; f < candidate.flags.size(); ++f) {

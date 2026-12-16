@@ -1,0 +1,27 @@
+{
+  "name": "pad_malformed",
+  "description": "Opus packets whose padding count is zero or larger than the payload. The bad count is a warning. It is not a probe and it does not change sequence or loss.",
+  "seed": 54,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "packets": 8,
+      "ptime_us": 20000,
+      "timestamp_step": 960,
+      "payload_bytes": 32,
+      "payload": "opus",
+      "seq_start": 1000,
+      "padding": {
+        "kind": "malformed",
+        "oversize": 200
+      }
+    }
+  ]
+}

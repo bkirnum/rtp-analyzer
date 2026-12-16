@@ -73,6 +73,13 @@ so --seed still changes the capture without moving the detect metrics.
 repair packet per packet the primary's impairment removed. The primary's
 impairment can change without a new transform.
 
+An even run may set "padding". "probe" inserts a padding-only packet
+after each media packet on the same sequence. "only" turns every packet
+into a padding-only probe (the RTX bandwidth probes). "trailer" appends
+a valid padding count to each media payload. "malformed" alternates a
+zero count and a count larger than the payload. Padding runs after an
+impairment, so the two can stack later.
+
 The expected file's "detect" object is the rtp_detect --json metrics for
 this capture: file counts and one candidate per stream. Floats are written
 at six decimal places. The copies under tests/data/scenarios/ are committed;
@@ -486,6 +493,30 @@ def picture_group_for(layers):
     return ({"temporal": 0, "switch_up": True, "p_diff": ()},)
 
 
+def check_padding(value, label, payload_bytes):
+    """Padding on an even run. The kind decides which packets carry the P bit."""
+    if not isinstance(value, dict):
+        die("%s must be an object" % label)
+    kind = value.get("kind")
+    if kind not in ("probe", "only", "trailer", "malformed"):
+        die("%s kind must be probe, only, trailer, or malformed" % label)
+    allowed = {"kind", "bytes", "oversize"}
+    unknown = set(value) - allowed
+    if unknown:
+        die("%s has unknown fields: %s" % (label, ", ".join(sorted(unknown))))
+    spec = {"kind": kind, "bytes": 0, "oversize": 0}
+    if kind == "malformed":
+        if payload_bytes is None:
+            die("%s malformed padding needs a fixed payload length" % label)
+        over = require_int(value.get("oversize"), label + " oversize", 1, 255)
+        if over <= payload_bytes + 1:
+            die("%s oversize count has to be larger than the payload" % label)
+        spec["oversize"] = over
+    else:
+        spec["bytes"] = require_int(value.get("bytes"), label + " bytes", 1, 255)
+    return spec
+
+
 def check_impairment(value, label, packets, ptime_us):
     """Composable transforms. Keys run in apply_impairments' fixed order."""
     if not isinstance(value, dict) or not value:
@@ -590,7 +621,7 @@ def check_stream(stream, index, sdp):
         "width", "height", "packet_gap_us", "drop_frames", "pli", "spatial_sizes",
         "extension", "mid", "rid", "rtcp_mux", "rr_ssrc", "proto",
         "crypto", "fingerprint", "associate", "group",
-        "impairment", "from_mitigation",
+        "impairment", "from_mitigation", "padding",
     }
     unknown = set(stream) - fields
     if unknown:
@@ -835,6 +866,11 @@ def check_stream(stream, index, sdp):
         die("%s group needs associate" % label)
     if from_mitigation and not associate:
         die("%s from_mitigation needs associate" % label)
+    padding = None
+    if "padding" in stream:
+        if segmented or framed or from_mitigation:
+            die("%s padding is an even packet run" % label)
+        padding = check_padding(stream["padding"], label + " padding", payload_bytes)
     if payload in PACKAGING_PAYLOADS and (segmented or framed):
         die("%s %s uses an even packet run" % (label, payload))
     if not sdp:
@@ -889,6 +925,7 @@ def check_stream(stream, index, sdp):
         "repaired_pt": None,
         "impairment": impairment,
         "from_mitigation": from_mitigation,
+        "padding": padding,
     }
 
 
@@ -1011,6 +1048,66 @@ def apply_impairments(stream, items):
         for item in items:
             item["ts_offset"] += (rng.byte() - 128) * spread // 128
     return items, repair_source
+
+
+def apply_padding(stream, items):
+    """P-bit packets after the media schedule. Sequence numbers stay contiguous."""
+    spec = stream["padding"]
+    kind = spec["kind"]
+    count = spec["bytes"]
+    if kind == "probe":
+        seq = stream["seq_start"]
+        out = []
+        for item in items:
+            media = dict(item)
+            media["seq"] = seq & 0xFFFF
+            seq += 1
+            out.append(media)
+            probe = dict(item)
+            probe["seq"] = seq & 0xFFFF
+            seq += 1
+            probe["ts_offset"] = item["ts_offset"] + 500
+            probe["payload"] = bytes(count - 1) + bytes((count,))
+            probe["padding_form"] = "probe"
+            probe["marker"] = False
+            out.append(probe)
+        return out
+    out = []
+    for index, item in enumerate(items):
+        packet = dict(item)
+        if kind == "only":
+            packet["payload"] = bytes(count - 1) + bytes((count,))
+            packet["padding_form"] = "probe"
+        elif kind == "trailer":
+            packet["payload"] = bytes(item["payload"]) + bytes(count - 1) + bytes((count,))
+            packet["padding_form"] = "trailer"
+        elif kind == "malformed":
+            extra = 0 if index % 2 == 0 else spec["oversize"]
+            packet["payload"] = bytes(item["payload"]) + bytes((extra,))
+            packet["padding_form"] = "malformed"
+        else:
+            die("%s padding kind is not implemented" % stream["key"])
+        out.append(packet)
+    return out
+
+
+def padding_totals(sent):
+    media = probe = trailer = malformed = 0
+    for item in sent:
+        form = item.get("padding_form")
+        body = item["payload"]
+        if form == "probe":
+            probe += len(body)
+        elif form == "trailer":
+            count = body[-1]
+            media += len(body) - count
+            trailer += count
+        elif form == "malformed":
+            malformed += 1
+            media += len(body)
+        else:
+            media += len(body)
+    return media, probe, trailer, malformed
 
 
 def mitigation_items(primary, source, delivered, repair):
@@ -1535,6 +1632,9 @@ def jitter_seconds(sent):
     prev_ts = 0
     locked = 0
     for item in sent:
+        # Same exclusion as detect.cpp: padding-only probes are not jitter.
+        if item.get("padding_form") == "probe":
+            continue
         clock = item["clock_rate"]
         arrival = capture_seconds(item["ts"])
         if clock <= 0:
@@ -1570,7 +1670,7 @@ def backward_timestamps(timestamps):
     return steps, backward
 
 
-def flag_names(packet_count, lost, backward_seq, ts_steps, backward_ts, payload_types):
+def flag_names(packet_count, lost, backward_seq, ts_steps, backward_ts, payload_types, padding_malformed=False):
     names = []
     # detect.cpp walks payload types in std::map order, which is the decimal
     # text, then adds the packet-count flags.
@@ -1585,6 +1685,8 @@ def flag_names(packet_count, lost, backward_seq, ts_steps, backward_ts, payload_
         names.append("seq_erratic")
     if ts_steps > 0 and backward_ts * 10 > ts_steps and backward_ts > 2:
         names.append("ts_non_monotonic")
+    if padding_malformed:
+        names.append("padding_malformed")
     return names
 
 
@@ -1619,7 +1721,10 @@ def candidate_for(stream, sent, rtcp_on_candidate):
     codec, parameters, source = describe_format(stream, format_for(stream, best_pt))
     jitter, jitter_clock = jitter_seconds(sent)
     clock_rate = jitter_clock if jitter is not None else format_for(stream, best_pt)["clock_rate"]
-    flags = flag_names(len(sent), lost, backward_seq, ts_steps, backward_ts, list(counts))
+    media_bytes, probe_bytes, padding_bytes, malformed = padding_totals(sent)
+    flags = flag_names(
+        len(sent), lost, backward_seq, ts_steps, backward_ts, list(counts), malformed > 0,
+    )
     payload_types = []
     for payload_type in sorted(counts):
         row_codec, _row_parameters, row_source = describe_format(stream, format_for(stream, payload_type))
@@ -1629,7 +1734,7 @@ def candidate_for(stream, sent, rtcp_on_candidate):
             "packets": counts[payload_type],
             "pt": payload_type,
         })
-    return {
+    row = {
         "clock_rate": clock_rate,
         "codec": codec,
         "codec_source": source,
@@ -1657,6 +1762,14 @@ def candidate_for(stream, sent, rtcp_on_candidate):
         "suspicious": bool(flags),
         "transport": "udp",
     }
+    if probe_bytes or padding_bytes or malformed:
+        duration = arrivals[-1] - arrivals[0]
+        row["media_bytes"] = media_bytes
+        row["padding_bytes"] = padding_bytes
+        row["probe_bytes"] = probe_bytes
+        row["media_bitrate_bps"] = (media_bytes * 8 / duration) if duration > 0 else 0.0
+        row["probe_bitrate_bps"] = (probe_bytes * 8 / duration) if duration > 0 else 0.0
+    return row
 
 
 def candidates_for_sent(stream, sent, rtcp_on_candidate):
@@ -1766,6 +1879,8 @@ def build(scenario, entry, seed):
             sent, repair_source[stream["key"]] = apply_impairments(stream, sent)
         else:
             repair_source[stream["key"]] = sent
+        if stream["padding"]:
+            sent = apply_padding(stream, sent)
         for item in sent:
             item["ts"] = epoch + lead + item["ts_offset"]
             rtp_units.append(item)
@@ -1815,6 +1930,7 @@ def build(scenario, entry, seed):
                 item.get("ssrc", endpoint["ssrc"]),
                 item["payload"],
                 marker=item["marker"],
+                padding=bool(item.get("padding_form")),
                 extension=packets.packaging_extension(
                     item["stream"]["extension"],
                     item.get("ext_index", 0),

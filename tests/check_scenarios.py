@@ -85,6 +85,12 @@ def compare_detect(name, source, actual, expected):
         for field in FLOATS:
             if published(got.get(field)) != published(row[field]):
                 return fail("%s %s: got %r want %r" % (label, field, got.get(field), row[field]))
+        for field in ("media_bytes", "probe_bytes", "padding_bytes"):
+            if field in row and got.get(field) != row[field]:
+                return fail("%s %s: got %r want %r" % (label, field, got.get(field), row[field]))
+        for field in ("media_bitrate_bps", "probe_bitrate_bps"):
+            if field in row and published(got.get(field)) != published(row[field]):
+                return fail("%s %s: got %r want %r" % (label, field, got.get(field), row[field]))
         got_pts = got.get("payload_types")
         if got_pts != row["payload_types"]:
             return fail("%s payload_types: got %r want %r" % (label, got_pts, row["payload_types"]))
@@ -170,6 +176,9 @@ def writer_checks(writer):
     # abs-send-time, twcc, mid "v", rid "hi" are 16 bytes, then a zero pad.
     if one_byte[:2] != b"\xbe\xde" or two_byte[:2] != b"\x10\x00" or len(two_byte) % 4 or two_byte[4 + 16] != 0:
         return fail("header extension profile, alignment, or two-byte padding is wrong")
+    padded = writer.rtp(111, 1, 0, 1, bytes(3) + bytes((4,)), padding=True)
+    if padded[0] != 0xA0 or padded[-1] != 4:
+        return fail("RTP padding bit or padding count was not written")
     if writer.rtx_payload(1000, b"\x11") != b"\x03\xe8\x11":
         return fail("RTX payload is not the original sequence plus the payload")
     fec = writer.ulpfec_payload(1000, b"\x22")
@@ -253,6 +262,7 @@ def iter_rtp(blob, payload_types):
             "ts_us": sec * 1_000_000 + usec,
             "pt": pt,
             "marker": bool(payload[1] & 0x80),
+            "p_bit": bool(payload[0] & 0x20),
             "payload": payload[header:],
             "extension": extension,
             "src_ip": ".".join(str(byte) for byte in frame[26:30]),
@@ -954,6 +964,48 @@ def check_detected_extension(name, scenario, detected):
     return 0
 
 
+def check_padding(name, scenario, media, sdp):
+    """The P bit, the count byte, and a contiguous sequence."""
+    padded = [stream for stream in scenario["streams"] if stream.get("padding")]
+    if not padded:
+        return 0
+    bound = {item["stream"]["key"]: item for item in manifest_streams(name, scenario)}
+    for stream in padded:
+        spec = stream["padding"]
+        ssrc = bound[stream["key"]]["ssrc"]
+        rows = [packet for packet in media if packet["ssrc"] == ssrc]
+        if not rows:
+            return fail("%s padding stream has no packets" % name)
+        seqs = [packet["seq"] for packet in rows]
+        if any((right - left) & 0xFFFF != 1 for left, right in zip(seqs, seqs[1:])):
+            return fail("%s padding broke the sequence" % name)
+        kind = spec["kind"]
+        if kind == "probe":
+            probes = [packet for packet in rows if packet["p_bit"] and packet["payload"][-1] == len(packet["payload"])]
+            media_rows = [packet for packet in rows if not packet["p_bit"]]
+            if len(probes) != len(media_rows) or len(probes) + len(media_rows) != len(rows):
+                return fail("%s does not insert one padding-only probe per media packet" % name)
+        elif kind == "only":
+            if any(not packet["p_bit"] or packet["payload"][-1] != len(packet["payload"]) for packet in rows):
+                return fail("%s probe packet is not padding-only" % name)
+            if b"apt=" not in sdp or b"a=ssrc-group:FID " not in sdp:
+                return fail("%s RTX probes are missing apt or FID" % name)
+        elif kind == "trailer":
+            count = spec["bytes"]
+            for packet in rows:
+                body = packet["payload"]
+                if not packet["p_bit"] or body[-1] != count or count >= len(body):
+                    return fail("%s trailer padding count is not inside the payload" % name)
+        elif kind == "malformed":
+            zeros = [packet for packet in rows if packet["p_bit"] and packet["payload"][-1] == 0]
+            oversized = [packet for packet in rows if packet["p_bit"] and packet["payload"][-1] > len(packet["payload"])]
+            if not zeros or not oversized:
+                return fail("%s is missing a zero padding count or an oversized count" % name)
+        else:
+            return fail("%s padding kind is not checked" % name)
+    return 0
+
+
 def dropped_indexes(gen, stream):
     spec = stream.get("impairment") or {}
     count = stream["packets"]
@@ -1351,7 +1403,8 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         if status:
             return status
         media = iter_rtp(library["pcap"], scenario_pts(document))
-        if len(document["streams"]) == 1 and "frames" not in document["streams"][0] and not document["streams"][0].get("impairment"):
+        plain = document["streams"][0]
+        if len(document["streams"]) == 1 and "frames" not in plain and not plain.get("impairment") and not plain.get("padding"):
             status = check_uniform_clock(name, document["streams"][0], media)
             if status:
                 return status
@@ -1364,6 +1417,9 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
             status = check_video(name, document, media, library["pcap"], library["sdp"])
             if status:
                 return status
+        status = check_padding(name, document, media, library["sdp"])
+        if status:
+            return status
         status = check_impairments(name, document, media, library["sdp"], gen)
         if status:
             return status

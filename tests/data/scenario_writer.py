@@ -74,19 +74,29 @@ def ethernet_ipv4_udp(src, dst, sport, dport, payload, ident):
     return ETHERNET + header + udp
 
 
-def rtp(payload_type, sequence, timestamp, ssrc, payload, marker=False, extension=b""):
-    """RTP version 2, no CSRC list. `extension` is the RFC 8285 block, if any."""
+def rtp(payload_type, sequence, timestamp, ssrc, payload, marker=False, extension=b"", padding=False):
+    """RTP version 2, no CSRC list. `extension` is the RFC 8285 block, if any.
+
+    `padding` sets the P bit. The payload already ends with the padding count.
+    """
     if not 0 <= payload_type <= 127:
         raise ValueError("RTP payload type out of range")
+    if not isinstance(padding, bool):
+        raise ValueError("RTP padding flag must be a boolean")
     extension = bytes(extension)
     if len(payload) < 1:
         raise ValueError("RTP payload is empty")
     second = payload_type & 0x7F
     if marker:
         second |= 0x80
+    flags = 0x80
+    if padding:
+        flags |= 0x20
+    if extension:
+        flags |= 0x10
     header = struct.pack(
         ">BBHII",
-        0x90 if extension else 0x80,
+        flags,
         second,
         sequence & 0xFFFF,
         timestamp & 0xFFFFFFFF,
