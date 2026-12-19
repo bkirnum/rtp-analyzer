@@ -7,16 +7,16 @@
         "codec_source": "sdp",
         "dst_ip": "198.51.100.93",
         "dst_port": 18432,
-        "duration_seconds": 0.460000,
+        "duration_seconds": 0.46,
         "encoding_parameters": "2",
-        "first_timestamp": 1700000000.020000,
+        "first_timestamp": 1700000000.02,
         "flags": [
           "seq_non_monotonic",
           "ts_non_monotonic"
         ],
         "jitter_seconds": 0.017782,
         "kind": "rtp",
-        "last_timestamp": 1700000000.480000,
+        "last_timestamp": 1700000000.48,
         "packet_count": 24,
         "packets_lost_estimate": 0,
         "payload_types": [
@@ -47,6 +47,38 @@
     "sip_packets": 1,
     "stun_packets": 0
   },
+  "process": [
+    {
+      "average_bitrate_kbps": 13.636362,
+      "clock_rate": 48000,
+      "codec": "opus/48000",
+      "duplicates": 0,
+      "duration_seconds": 0.44,
+      "flexfec": false,
+      "flexfec_decoded": false,
+      "height": null,
+      "lost_packets": 15,
+      "network_jitter_seconds": -0.0,
+      "opus_inband_fec": false,
+      "out_of_order": 6,
+      "packets": 24,
+      "recovered": 0,
+      "recovered_fec": 0,
+      "recovered_lbrr": 0,
+      "recovered_red": 0,
+      "recovered_rtx": 0,
+      "red": false,
+      "residual_lost": 0,
+      "rfc3550_jitter_ms": 16.875634,
+      "rtx": false,
+      "rtx_received": 0,
+      "sequence_errors": 11,
+      "ssrc": "0x11010004",
+      "ulpfec": false,
+      "width": null,
+      "wire_lost": 0
+    }
+  ],
   "scenario": "impair_reorder",
   "seed": 34
 }

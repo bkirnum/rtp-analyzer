@@ -1430,12 +1430,26 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         if not committed_path.is_file():
             return fail("missing committed expected file %s" % committed_path.name)
         committed_text = committed_path.read_text(encoding="utf-8")
-        if library["expected_text"] != committed_text:
-            return fail(
-                "%s regenerated expected differs from %s; "
-                "run generate_scenario.py --update to refresh it" % (name, committed_path.name)
-            )
         committed = json.loads(committed_text)
+        extra = set(committed) - {"detect", "process", "scenario", "seed"}
+        if extra:
+            return fail("%s expected file has unknown keys: %s" % (name, ", ".join(sorted(extra))))
+        generated = json.loads(library["expected_text"])
+        if committed.get("detect") != generated["detect"]:
+            return fail(
+                "%s regenerated detect metrics differ from %s; "
+                "run generate_scenario.py --update to refresh them" % (name, committed_path.name)
+            )
+        if committed.get("scenario") != generated["scenario"] or committed.get("scenario") != document.get("name"):
+            return fail(
+                "%s expected scenario is %r, want %r" % (name, committed.get("scenario"), document.get("name"))
+            )
+        if committed.get("seed") != generated["seed"] or committed.get("seed") != document.get("seed"):
+            return fail(
+                "%s expected seed is %r, want %r" % (name, committed.get("seed"), document.get("seed"))
+            )
+        if not isinstance(committed.get("process"), list) or not committed["process"]:
+            return fail("%s is missing committed process metrics" % name)
         # The assembled key is not stored in the file. It is this 5-tuple, which
         # is what the manifest scan already owns as one string.
         for row in committed["detect"]["candidates"]:
@@ -1465,6 +1479,131 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
             status = check_detected_extension(name, document, wasm)
             if status:
                 return status
+        status = check_process_metrics(name, committed["process"], capture, tool)
+        if status:
+            return status
+    return 0
+
+
+PROCESS_FIELDS = (
+    "ssrc", "codec", "clock_rate", "packets", "lost_packets", "duplicates",
+    "out_of_order", "sequence_errors", "rfc3550_jitter_ms", "network_jitter_seconds",
+    "average_bitrate_kbps", "duration_seconds", "wire_lost", "residual_lost",
+    "recovered", "recovered_rtx", "recovered_red", "recovered_fec", "recovered_lbrr",
+    "rtx_received", "rtx", "red", "ulpfec", "flexfec", "flexfec_decoded",
+    "opus_inband_fec", "width", "height",
+)
+PROCESS_FLOATS = (
+    "rfc3550_jitter_ms", "network_jitter_seconds", "average_bitrate_kbps", "duration_seconds",
+)
+
+
+def close_metric(got, want):
+    if isinstance(want, float) or isinstance(got, float):
+        if got is None or want is None:
+            return got is None and want is None
+        return abs(float(got) - float(want)) <= 1e-6
+    return got == want
+
+
+def video_size(rtp_process, capture, stream_key):
+    """Last Width and Height rtp_process reports, or None when the CSV has no size."""
+    code, output, text = process_capture(rtp_process, capture.read_bytes(), capture.name, stream_key)
+    if code != 0:
+        raise RuntimeError(output.strip() or "rtp_process failed")
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return None, None
+    header = [cell.strip() for cell in lines[0].split(",")]
+    if "Width" not in header or "Height" not in header:
+        return None, None
+    cells = [cell.strip() for cell in lines[-1].split(",")]
+    width = cells[header.index("Width")]
+    height = cells[header.index("Height")]
+    if not width or not height:
+        return None, None
+    return int(width), int(height)
+
+
+def process_snapshot(stream_json, rtp_process, capture, keys):
+    """Compact process metrics. Media bytes, CSV text, and recovery notes stay out."""
+    with tempfile.TemporaryDirectory() as tmp:
+        selection = Path(tmp) / "select.json"
+        selection.write_text(json.dumps({"streams": [{"key": key} for key in keys]}), encoding="utf-8")
+        result = subprocess.run(
+            [str(stream_json), str(capture), str(selection)],
+            check=False, capture_output=True, text=True,
+        )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr or result.stdout or "stream_json failed")
+    document = json.loads(result.stdout)
+    if document.get("error"):
+        raise RuntimeError(document["error"])
+    rows = []
+    for stream in document.get("streams", []):
+        mitigation = stream.get("mitigation") or {}
+        key = stream.get("key") or ""
+        ssrc = key.rsplit("|", 1)[-1]
+        # Width and height are video CSV columns. Audio process does not need
+        # a decode pass, and PCMU has no FFmpeg parser.
+        width = height = None
+        if stream.get("media_kind") == "video" and key:
+            width, height = video_size(rtp_process, capture, key)
+        rows.append({
+            "ssrc": ssrc,
+            "codec": stream.get("codec"),
+            "clock_rate": stream.get("clock_rate"),
+            "packets": stream.get("packets"),
+            "lost_packets": stream.get("lost_packets"),
+            "duplicates": stream.get("duplicates"),
+            "out_of_order": stream.get("out_of_order"),
+            "sequence_errors": stream.get("sequence_errors"),
+            "rfc3550_jitter_ms": stream.get("rfc3550_jitter_ms"),
+            "network_jitter_seconds": stream.get("network_jitter_seconds"),
+            "average_bitrate_kbps": stream.get("average_bitrate_kbps"),
+            "duration_seconds": stream.get("duration_seconds"),
+            "wire_lost": mitigation.get("wire_lost"),
+            "residual_lost": mitigation.get("residual_lost"),
+            "recovered": mitigation.get("recovered"),
+            "recovered_rtx": mitigation.get("recovered_rtx"),
+            "recovered_red": mitigation.get("recovered_red"),
+            "recovered_fec": mitigation.get("recovered_fec"),
+            "recovered_lbrr": mitigation.get("recovered_lbrr"),
+            "rtx_received": mitigation.get("rtx_received"),
+            "rtx": mitigation.get("rtx"),
+            "red": mitigation.get("red"),
+            "ulpfec": mitigation.get("ulpfec"),
+            "flexfec": mitigation.get("flexfec"),
+            "flexfec_decoded": mitigation.get("flexfec_decoded"),
+            "opus_inband_fec": mitigation.get("opus_inband_fec"),
+            "width": width,
+            "height": height,
+        })
+    rows.sort(key=lambda row: row["ssrc"])
+    return rows
+
+
+def check_process_metrics(name, expected, capture, tool):
+    stream_json = Path(tool).with_name("stream_json")
+    rtp_process = Path(tool).with_name("rtp_process")
+    if not stream_json.is_file() or not rtp_process.is_file():
+        return fail("%s needs stream_json and rtp_process next to %s" % (name, tool))
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    keys = list(manifest["scenarios"][name]["keys"].values())
+    got = process_snapshot(stream_json, rtp_process, capture, keys)
+    if len(got) != len(expected):
+        return fail("%s process stream count: got %s want %s" % (name, len(got), len(expected)))
+    for index, (row, want) in enumerate(zip(got, expected)):
+        extra = set(want) - set(PROCESS_FIELDS)
+        if extra:
+            return fail("%s process stream %s has unknown keys: %s" % (name, index, ", ".join(sorted(extra))))
+        for field in PROCESS_FIELDS:
+            if field not in want:
+                return fail("%s process stream %s is missing %s" % (name, index, field))
+            if not close_metric(row.get(field), want[field]):
+                return fail(
+                    "%s process %s %s: got %r want %r" % (name, row.get("ssrc"), field, row.get(field), want[field])
+                )
     return 0
 
 

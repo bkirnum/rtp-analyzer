@@ -2141,7 +2141,14 @@ def main(argv):
         if args.seed is not None:
             die("--update uses the seed in the scenario file")
         dest = Path(args.scenario).resolve().parent / generated["expected_name"]
-        dest.write_text(generated["expected_text"], encoding="utf-8")
+        text = generated["expected_text"]
+        if dest.is_file():
+            previous = json.loads(dest.read_text(encoding="utf-8"))
+            if isinstance(previous.get("process"), list):
+                document = json.loads(text)
+                document["process"] = previous["process"]
+                text = dump_expected(document)
+        dest.write_text(text, encoding="utf-8")
         print("updated %s" % dest)
     print("wrote %s, %s, %s" % (generated["pcap_name"], generated["sdp_name"], generated["expected_name"]))
     return 0

@@ -44,6 +44,38 @@
     "sip_packets": 1,
     "stun_packets": 0
   },
+  "process": [
+    {
+      "average_bitrate_kbps": 13.645819,
+      "clock_rate": 48000,
+      "codec": "opus/48000",
+      "duplicates": 0,
+      "duration_seconds": 0.439695,
+      "flexfec": false,
+      "flexfec_decoded": false,
+      "height": null,
+      "lost_packets": 0,
+      "network_jitter_seconds": 0.001477,
+      "opus_inband_fec": false,
+      "out_of_order": 0,
+      "packets": 24,
+      "recovered": 0,
+      "recovered_fec": 0,
+      "recovered_lbrr": 0,
+      "recovered_red": 0,
+      "recovered_rtx": 0,
+      "red": false,
+      "residual_lost": 0,
+      "rfc3550_jitter_ms": 1.40273,
+      "rtx": false,
+      "rtx_received": 0,
+      "sequence_errors": 0,
+      "ssrc": "0x11010003",
+      "ulpfec": false,
+      "width": null,
+      "wire_lost": 0
+    }
+  ],
   "scenario": "impair_jitter",
   "seed": 33
 }
