@@ -82,13 +82,16 @@ impairment, so the two can stack later.
 
 The expected file's "detect" object is the rtp_detect --json metrics for
 this capture: file counts and one candidate per stream. Floats are written
-at six decimal places. The copies under tests/data/scenarios/ are committed;
-pass --update to regenerate one on purpose. The test fails if a fresh
-generation does not match the committed file.
+at six decimal places through dump_expected. The copies under
+tests/data/scenarios/ are committed and also carry "process" metrics; pass
+--update to regenerate detect metrics while preserving an existing "process"
+block in canonical six-decimal format. The test fails if a committed file
+drifts in metrics, schema, or formatting.
 """
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -2068,14 +2071,20 @@ def build(scenario, entry, seed):
 def dump_expected(expected):
     """JSON with every float written at six decimal places.
 
-    That is the precision rtp_detect prints. The committed expected files are
-    this text. tests/check_scenarios.py fails when a regeneration differs.
+    That is the precision rtp_detect and stream_json print. The committed
+    expected files are this text. tests/check_scenarios.py fails when a
+    committed file differs from this format or from a fresh detect generation.
     The assembled stream key is left out: it is the 5-tuple below, and the
     manifest scan allows that string only in tests/data/synthetic_call.json.
     """
     def mark(value):
         if isinstance(value, float):
-            return "__float__" + ("%.6f" % value)
+            if not math.isfinite(value):
+                raise ValueError("expected float must be finite: %r" % (value,))
+            formatted = "%.6f" % value
+            if formatted == "-0.000000":
+                formatted = "0.000000"
+            return "__float__" + formatted
         if isinstance(value, dict):
             return {key: mark(item) for key, item in value.items() if key != "key"}
         if isinstance(value, list):
@@ -2085,6 +2094,16 @@ def dump_expected(expected):
     text = json.dumps(mark(expected), indent=2, sort_keys=True, allow_nan=False)
     text = re.sub(r'"__float__(-?[0-9]+\.[0-9]{6})"', r"\1", text)
     return text + "\n"
+
+
+def merged_expected(expected, previous_path):
+    """Format expected metrics, preserving an existing process block if present."""
+    document = dict(expected)
+    if previous_path.is_file():
+        previous = load_json(previous_path)
+        if isinstance(previous, dict) and isinstance(previous.get("process"), list):
+            document["process"] = previous["process"]
+    return dump_expected(document)
 
 
 def output_names(entry):
@@ -2141,14 +2160,7 @@ def main(argv):
         if args.seed is not None:
             die("--update uses the seed in the scenario file")
         dest = Path(args.scenario).resolve().parent / generated["expected_name"]
-        text = generated["expected_text"]
-        if dest.is_file():
-            previous = json.loads(dest.read_text(encoding="utf-8"))
-            if isinstance(previous.get("process"), list):
-                document = json.loads(text)
-                document["process"] = previous["process"]
-                text = dump_expected(document)
-        dest.write_text(text, encoding="utf-8")
+        dest.write_text(merged_expected(generated["expected"], dest), encoding="utf-8")
         print("updated %s" % dest)
     print("wrote %s, %s, %s" % (generated["pcap_name"], generated["sdp_name"], generated["expected_name"]))
     return 0

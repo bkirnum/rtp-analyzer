@@ -66,7 +66,7 @@
       "recovered_rtx": 0,
       "red": false,
       "residual_lost": 0,
-      "rfc3550_jitter_ms": 1.40273,
+      "rfc3550_jitter_ms": 1.402730,
       "rtx": false,
       "rtx_received": 0,
       "sequence_errors": 0,

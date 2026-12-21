@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Build each registered scenario and compare rtp_detect with its expected file.
+"""Build each registered scenario and check detect and process against its expected file.
 
 The capture file name, keys, and ports come from tests/data/synthetic_call.json.
 Captures are written in a temp directory. Nothing here is a real capture.
 
-The expected JSON under tests/data/scenarios/ is committed. Analyzer numbers
-are rounded to six decimal places and compared with that file. A fresh
-generation must match it; regenerate with generate_scenario.py --update.
+The expected JSON under tests/data/scenarios/ is committed in canonical
+six-decimal format with top-level keys detect, process, scenario, and seed.
+Analyzer detect metrics are compared against detect (regenerate with
+generate_scenario.py --update); stream_json and rtp_process next to rtp_detect
+are compared against process.
 
     check_scenarios.py <rtp_detect> [rtp_detect.js]
 
-With rtp_detect.js, the WebAssembly detect build has to report the same metrics.
+With rtp_detect.js, the WebAssembly detect build has to report the same detect metrics.
 """
 
 import importlib.util
@@ -1430,26 +1432,11 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         if not committed_path.is_file():
             return fail("missing committed expected file %s" % committed_path.name)
         committed_text = committed_path.read_text(encoding="utf-8")
-        committed = json.loads(committed_text)
-        extra = set(committed) - {"detect", "process", "scenario", "seed"}
-        if extra:
-            return fail("%s expected file has unknown keys: %s" % (name, ", ".join(sorted(extra))))
-        generated = json.loads(library["expected_text"])
-        if committed.get("detect") != generated["detect"]:
-            return fail(
-                "%s regenerated detect metrics differ from %s; "
-                "run generate_scenario.py --update to refresh them" % (name, committed_path.name)
-            )
-        if committed.get("scenario") != generated["scenario"] or committed.get("scenario") != document.get("name"):
-            return fail(
-                "%s expected scenario is %r, want %r" % (name, committed.get("scenario"), document.get("name"))
-            )
-        if committed.get("seed") != generated["seed"] or committed.get("seed") != document.get("seed"):
-            return fail(
-                "%s expected seed is %r, want %r" % (name, committed.get("seed"), document.get("seed"))
-            )
-        if not isinstance(committed.get("process"), list) or not committed["process"]:
-            return fail("%s is missing committed process metrics" % name)
+        status, committed = check_expected_text(
+            name, document, library, committed_text, committed_path.name, gen,
+        )
+        if status:
+            return status
         # The assembled key is not stored in the file. It is this 5-tuple, which
         # is what the manifest scan already owns as one string.
         for row in committed["detect"]["candidates"]:
@@ -1485,6 +1472,7 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
     return 0
 
 
+EXPECTED_KEYS = ("detect", "process", "scenario", "seed")
 PROCESS_FIELDS = (
     "ssrc", "codec", "clock_rate", "packets", "lost_packets", "duplicates",
     "out_of_order", "sequence_errors", "rfc3550_jitter_ms", "network_jitter_seconds",
@@ -1493,17 +1481,97 @@ PROCESS_FIELDS = (
     "rtx_received", "rtx", "red", "ulpfec", "flexfec", "flexfec_decoded",
     "opus_inband_fec", "width", "height",
 )
-PROCESS_FLOATS = (
-    "rfc3550_jitter_ms", "network_jitter_seconds", "average_bitrate_kbps", "duration_seconds",
-)
+
+
+def check_expected_text(name, document, library, committed_text, committed_name, gen):
+    committed = json.loads(committed_text)
+    if not isinstance(committed, dict):
+        return fail("%s expected file %s must be a JSON object" % (name, committed_name)), None
+    expected_keys = set(EXPECTED_KEYS)
+    extra = set(committed) - expected_keys
+    if extra:
+        return fail("%s expected file has unknown keys: %s" % (name, ", ".join(sorted(extra)))), None
+    missing = expected_keys - set(committed)
+    if missing:
+        return fail("%s expected file is missing keys: %s" % (name, ", ".join(sorted(missing)))), None
+    generated = json.loads(library["expected_text"])
+    if committed["scenario"] != generated["scenario"] or committed["scenario"] != document.get("name"):
+        return fail(
+            "%s expected scenario is %r, want %r" % (name, committed["scenario"], document.get("name"))
+        ), None
+    if (
+        isinstance(committed["seed"], bool)
+        or not isinstance(committed["seed"], int)
+        or committed["seed"] != generated["seed"]
+        or committed["seed"] != document.get("seed")
+    ):
+        return fail(
+            "%s expected seed is %r, want %r" % (name, committed["seed"], document.get("seed"))
+        ), None
+    if committed["detect"] != generated["detect"]:
+        return fail(
+            "%s regenerated detect metrics differ from %s; "
+            "run generate_scenario.py --update to refresh them" % (name, committed_name)
+        ), None
+    process_rows = committed["process"]
+    if not isinstance(process_rows, list) or not process_rows:
+        return fail("%s is missing committed process metrics" % name), None
+    process_keys = set(PROCESS_FIELDS)
+    for index, row in enumerate(process_rows):
+        if not isinstance(row, dict):
+            return fail("%s process stream %s must be a JSON object" % (name, index)), None
+        row_extra = set(row) - process_keys
+        if row_extra:
+            return fail(
+                "%s process stream %s has unknown keys: %s" % (name, index, ", ".join(sorted(row_extra)))
+            ), None
+        row_missing = process_keys - set(row)
+        if row_missing:
+            return fail(
+                "%s process stream %s is missing %s" % (name, index, ", ".join(sorted(row_missing)))
+            ), None
+    canonical = dict(library["expected"])
+    canonical["process"] = process_rows
+    if committed_text != gen.dump_expected(canonical):
+        return fail(
+            "%s expected file %s is not in canonical six-decimal format; "
+            "run generate_scenario.py --update to refresh it" % (name, committed_name)
+        ), None
+    return 0, committed
+
+
+def check_update_format():
+    """generate_scenario.py --update keeps process metrics in canonical six-decimal format."""
+    scenario_src = SCENARIOS / "pcmu_clean.json"
+    expected_src = SCENARIOS / "pcmu-clean.expected.json"
+    want_text = expected_src.read_text(encoding="utf-8")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scenario_copy = root / scenario_src.name
+        expected_copy = root / expected_src.name
+        out_dir = root / "out"
+        scenario_copy.write_text(scenario_src.read_text(encoding="utf-8"), encoding="utf-8")
+        drifted = json.dumps(json.loads(want_text), indent=2, sort_keys=True) + "\n"
+        expected_copy.write_text(drifted, encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, str(GENERATOR), str(scenario_copy), "--out", str(out_dir), "--update"],
+            check=False, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            return fail("generate_scenario.py --update failed: %s" % (result.stderr or result.stdout))
+        if expected_copy.read_text(encoding="utf-8") != want_text:
+            return fail("generate_scenario.py --update did not preserve canonical six-decimal format")
+    return 0
 
 
 def close_metric(got, want):
-    if isinstance(want, float) or isinstance(got, float):
-        if got is None or want is None:
-            return got is None and want is None
-        return abs(float(got) - float(want)) <= 1e-6
-    return got == want
+    if isinstance(got, float):
+        if not isinstance(want, float):
+            return False
+        return abs(got - want) <= 1e-6
+    if isinstance(want, float):
+        return False
+    return type(got) is type(want) and got == want
 
 
 def video_size(rtp_process, capture, stream_key):
@@ -1695,6 +1763,9 @@ def main() -> int:
             return fail("%s: %s" % (name, error))
         if status:
             return status
+    status = check_update_format()
+    if status:
+        return status
     process = Path(tool).with_name("rtp_process")
     if not process.is_file():
         return fail("%s is required next to %s for the VP8 size and AV1 process checks" % (process, tool))
