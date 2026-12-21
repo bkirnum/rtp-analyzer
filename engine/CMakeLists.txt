@@ -22,6 +22,10 @@ set(CMAKE_CXX_EXTENSIONS ON) # gnu++20, same language mode as the Xcode project
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Werror=switch>)
+endif()
+
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PCAP REQUIRED IMPORTED_TARGET libpcap)
 pkg_check_modules(AVCODEC REQUIRED IMPORTED_TARGET libavcodec)

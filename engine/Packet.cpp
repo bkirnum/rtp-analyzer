@@ -1007,6 +1007,7 @@ realtime_transport_protocol::realtime_transport_protocol(const std::vector<uint8
    : application_layer::application_layer(start, size)
    , version_(0)
    , padding_(0)
+   , padding_form_(PaddingForm::None)
    , extension_(0)
    , csrc_count_(0)
    , marker_(0)
@@ -1173,12 +1174,12 @@ realtime_transport_protocol::realtime_transport_protocol(const std::vector<uint8
     padding_size_ = static_cast<int>(data[start + size - 1]);
     if (!global_options_.disable_media_generation) {
       if (padding_size_ <= 0 || padding_size_ > payload_size_) {
-        padding_form_ = "malformed";
+        padding_form_ = PaddingForm::Malformed;
       } else if (padding_size_ == payload_size_) {
-        padding_form_ = "probe";
+        padding_form_ = PaddingForm::Probe;
         payload_size_ = 0;
       } else {
-        padding_form_ = "trailer";
+        padding_form_ = PaddingForm::Trailer;
         payload_size_ -= padding_size_;
       }
     }
@@ -1188,7 +1189,7 @@ realtime_transport_protocol::realtime_transport_protocol(const std::vector<uint8
 void realtime_transport_protocol::reset() {
   version_ = 0;
   padding_ = 0;
-  padding_form_.clear();
+  padding_form_ = PaddingForm::None;
   padding_size_ = 0;
   extension_ = 0;
   extension_form_.clear();

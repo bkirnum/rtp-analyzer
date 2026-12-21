@@ -347,6 +347,23 @@ protected:
 };
 
 
+enum class PaddingForm {
+  None,
+  Probe,
+  Trailer,
+  Malformed,
+};
+
+inline constexpr const char* padding_form_name(PaddingForm form) {
+  switch (form) {
+    case PaddingForm::None: return "";
+    case PaddingForm::Probe: return "probe";
+    case PaddingForm::Trailer: return "trailer";
+    case PaddingForm::Malformed: return "malformed";
+  }
+  std::abort();
+}
+
 class realtime_transport_protocol : public application_layer {
 public:
   realtime_transport_protocol(const std::vector<uint8_t>& data, size_t start, size_t size);
@@ -354,8 +371,7 @@ public:
 
   uint8_t  version() { return version_; };
   bool           padding() { return padding_; };
-  // "probe", "trailer", "malformed", or empty when the P bit is clear.
-  const std::string& padding_form() const { return padding_form_; };
+  PaddingForm    padding_form() const { return padding_form_; };
   bool           extension() { return extension_; };
   // "one-byte", "two-byte", or empty when the profile was not recognized.
   const std::string& extension_form() const { return extension_form_; };
@@ -369,7 +385,7 @@ public:
 protected:
   uint8_t  version_;
   bool           padding_;
-  std::string    padding_form_;
+  PaddingForm    padding_form_ = PaddingForm::None;
   bool           extension_;
   std::string    extension_form_;
   unsigned   csrc_count_;

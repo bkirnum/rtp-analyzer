@@ -103,25 +103,36 @@ std::vector<uint8_t> pcap_of(const std::vector<std::pair<uint32_t, std::vector<u
 }
 
 int check_parser() {
+  const auto plain = rtp(false, {1, 2, 3, 4}, 0);
+  realtime_transport_protocol parsed_plain(plain, 0, plain.size());
+  if (parsed_plain.padding_form() != PaddingForm::None || parsed_plain.payload_size() != 4 || parsed_plain.padding_size() != 0) {
+    return fail("unpadded packet did not report PaddingForm::None");
+  }
   const auto trailer = rtp(true, {1, 2, 3, 4, 0, 0, 0, 4}, 1);
   realtime_transport_protocol parsed_trailer(trailer, 0, trailer.size());
-  if (parsed_trailer.padding_form() != "trailer" || parsed_trailer.payload_size() != 4 || parsed_trailer.padding_size() != 4) {
+  if (parsed_trailer.padding_form() != PaddingForm::Trailer || parsed_trailer.payload_size() != 4 || parsed_trailer.padding_size() != 4) {
     return fail("trailer padding was not split from the media");
   }
   const auto probe = rtp(true, {0, 0, 0, 4}, 2);
   realtime_transport_protocol parsed_probe(probe, 0, probe.size());
-  if (parsed_probe.padding_form() != "probe" || parsed_probe.payload_size() != 0 || parsed_probe.padding_size() != 4) {
+  if (parsed_probe.padding_form() != PaddingForm::Probe || parsed_probe.payload_size() != 0 || parsed_probe.padding_size() != 4) {
     return fail("padding-only packet was not a probe");
   }
   const auto zero = rtp(true, {1, 2, 3, 0}, 3);
   realtime_transport_protocol parsed_zero(zero, 0, zero.size());
-  if (parsed_zero.padding_form() != "malformed" || parsed_zero.payload_size() != 4) {
+  if (parsed_zero.padding_form() != PaddingForm::Malformed || parsed_zero.payload_size() != 4) {
     return fail("a zero padding count changed the payload");
   }
   const auto over = rtp(true, {1, 2, 3, 9}, 4);
   realtime_transport_protocol parsed_over(over, 0, over.size());
-  if (parsed_over.padding_form() != "malformed" || parsed_over.payload_size() != 4) {
+  if (parsed_over.padding_form() != PaddingForm::Malformed || parsed_over.payload_size() != 4) {
     return fail("an oversized padding count was treated as a probe or erased the payload");
+  }
+  if (std::string(padding_form_name(PaddingForm::None)) != "" ||
+      std::string(padding_form_name(PaddingForm::Probe)) != "probe" ||
+      std::string(padding_form_name(PaddingForm::Trailer)) != "trailer" ||
+      std::string(padding_form_name(PaddingForm::Malformed)) != "malformed") {
+    return fail("padding_form_name did not match wire strings");
   }
   return 0;
 }

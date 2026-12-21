@@ -466,7 +466,7 @@ void feed_packet(DetectSession& session, double capture_time, int link_layer_typ
     } else if (std::string static_codec; lookup_static_payload_codec(pt, static_codec)) clock = clock_rate_of(static_codec);
     // Padding-only probes reuse a media timestamp but arrive later. They are
     // not media timing, so they do not move jitter.
-    if (rtp->padding_form() != "probe") {
+    if (rtp->padding_form() != PaddingForm::Probe) {
       note_jitter(acc, capture_time, rtp->timestamp(), clock);
     }
     const std::string& form = rtp->extension_form();
@@ -474,17 +474,21 @@ void feed_packet(DetectSession& session, double capture_time, int link_layer_typ
       if (acc.extension_form.empty()) acc.extension_form = form;
       else if (acc.extension_form != form) acc.extension_form = "mixed";
     }
-    const std::string& pad = rtp->padding_form();
-    if (pad == "probe") {
-      acc.probe_bytes += static_cast<uint64_t>(rtp->padding_size());
-    } else if (pad == "trailer") {
-      acc.media_bytes += rtp->payload_size();
-      acc.padding_bytes += static_cast<uint64_t>(rtp->padding_size());
-    } else if (pad == "malformed") {
-      acc.padding_malformed++;
-      acc.media_bytes += rtp->payload_size();
-    } else {
-      acc.media_bytes += rtp->payload_size();
+    switch (rtp->padding_form()) {
+      case PaddingForm::Probe:
+        acc.probe_bytes += static_cast<uint64_t>(rtp->padding_size());
+        break;
+      case PaddingForm::Trailer:
+        acc.media_bytes += rtp->payload_size();
+        acc.padding_bytes += static_cast<uint64_t>(rtp->padding_size());
+        break;
+      case PaddingForm::Malformed:
+        acc.padding_malformed++;
+        acc.media_bytes += rtp->payload_size();
+        break;
+      case PaddingForm::None:
+        acc.media_bytes += rtp->payload_size();
+        break;
     }
 }
 
