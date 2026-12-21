@@ -43,6 +43,8 @@ jobs:
           python3 tests/check_synthetic_rtp.py build/rtp_detect
           python3 tests/check_scenarios.py build/rtp_detect
           ctest --test-dir build -R padding_accounting
+          g++ -std=gnu++20 -Iengine tests/video_extractor_test.cpp build/librtp_analyzer.a $(pkg-config --libs libpcap libavcodec libavutil libswresample) -lpthread -o build/video_extractor_test
+          ./build/video_extractor_test
           python3 tests/check_sdp_parse.py build/rtp_detect
           python3 tests/check_process.py build/rtp_process "$SYNTHETIC_CALL"
           python3 tests/check_process_robust.py build/rtp_process

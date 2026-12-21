@@ -66,6 +66,10 @@ void CVP8Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* da
   frames_in_packet_ = 0;
   data_size = 0;
 
+  if (nullptr == payload || 0 == payload_size) {
+    return;
+  }
+
   bitstream bitstream(payload, payload_size);
 
   ///////////////////////////////////////////////////////////////////
@@ -188,10 +192,6 @@ void CVP8Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* da
     ss << "  //   " << get_bits(static_cast<unsigned>(StartCodeBytes[2]), 0, 8) << " Start Code 2 = .\n";
     keyframe_header_size += 3;
     if ((StartCodeBytes[0] == 0x9d) && (StartCodeBytes[1] == 0x01) && (StartCodeBytes[2] == 0x2a)) {
-//         packet_is_part_of_key_frame_ = true;
-//      }
-//      if (packet_is_part_of_key_frame_)
-//      {
       const size_t wh_offset = static_cast<size_t>(size_descriptor)
           + static_cast<size_t>(size_header)
           + static_cast<size_t>(keyframe_header_size);
@@ -226,7 +226,7 @@ void CVP8Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* da
   ss << "  // clang-format on\n";
   packet_bytes_ = ss.str();
 
-  if (nullptr != data) {
+  if (nullptr != data && static_cast<size_t>(size_descriptor) < payload_size) {
     memcpy(data, payload + size_descriptor, payload_size - size_descriptor);
     data_size = payload_size - size_descriptor;
   }

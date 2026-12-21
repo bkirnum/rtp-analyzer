@@ -4,12 +4,12 @@
 
 bitstream::bitstream(const uint8_t* data, size_t size) :
      data_(data)
-   , size_(size) {
+   , size_(data ? size : 0) {
 
 }
 
 bool bitstream::get_bits(size_t size, unsigned& bits) {
-  if (size > 32)
+  if (data_ == nullptr || size > 32)
     return false; // throw??
   if ((offset_ + size) > (size_ << 3))
     return false; // throw??

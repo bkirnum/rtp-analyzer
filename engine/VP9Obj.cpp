@@ -218,6 +218,10 @@ void CVP9Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* da
 
   data_size = 0;
 
+  if (nullptr == payload || 0 == payload_size) {
+    return;
+  }
+
   if (packet_number_ == 0) {
     ss << "//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////\n";
     ss << "// Compliant with the following drafts.\n";
@@ -593,7 +597,7 @@ void CVP9Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* da
   ss << "  // clang-format on\n";
   packet_bytes_ = ss.str();
 
-  if (nullptr != data) {
+  if (nullptr != data && frame_offset < payload_size) {
     memcpy(data, payload + frame_offset, payload_size - frame_offset);
     data_size = payload_size - frame_offset;
   }

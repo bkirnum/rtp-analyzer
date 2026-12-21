@@ -136,7 +136,7 @@ av1obj::av1obj(std::shared_ptr<packet> packet, std::string& codec, std::map<std:
 }
 
 void av1obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* data, size_t& data_size) {
-   int frame_offset = 0;
+   size_t frame_offset = 0;
    int bit = 0;
    int size = 0;
    unsigned temp = 0;
@@ -148,6 +148,11 @@ void av1obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* dat
   size_t size_payload = 0;
   packet_is_part_of_key_frame_ = false;
   frames_in_packet_ = 0;
+  data_size = 0;
+
+  if (nullptr == payload || 0 == payload_size) {
+    return;
+  }
 
   if (packet_number_ == 0) {
     ss << "//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////\n";
@@ -219,11 +224,8 @@ void av1obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* dat
   ss << "};\n\n";
   packet_bytes_ = ss.str();
 
-  // The CSV path calls this with a null buffer. VP8 and VP9 already skip the copy.
-  if (nullptr != data) {
+  if (nullptr != data && frame_offset < payload_size) {
     memcpy(data, payload + frame_offset, payload_size - frame_offset);
     data_size = payload_size - frame_offset;
-  } else {
-    data_size = 0;
   }
 }

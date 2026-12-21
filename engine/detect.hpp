@@ -63,7 +63,8 @@ struct RtpCandidate {
   // RFC 4566 rtpmap third field. Empty when the rtpmap omits encoding parameters.
   std::string encoding_parameters;
   uint64_t rtcp_packets = 0;
-  // "one-byte" or "two-byte" when the RTP parser recognized that profile.
+  // "one-byte", "two-byte", or "mixed" when the RTP parser recognized
+  // RFC 8285 header extensions on this stream; empty otherwise.
   std::string extension_form;
   // Set when this candidate carried RTP padding. Probe bytes are padding-only
   // packets. Padding bytes are a trailer on a packet that also has media.

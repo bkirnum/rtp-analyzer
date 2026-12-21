@@ -99,6 +99,10 @@ void CH264VideoObj::get_media(const uint8_t* payload, size_t payload_size, uint8
 
   data_size = 0;
 
+  if (nullptr == payload || 0 == payload_size) {
+    return;
+  }
+
   bitstream bitstream(payload, payload_size);
 
   // Read the Initial NAL Header

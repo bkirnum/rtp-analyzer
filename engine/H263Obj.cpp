@@ -23,6 +23,8 @@ enum Source_Format_t {forbidden, sub_QCIF, QCIF, CIF, FOURCIF, SIXTEENCIF, reser
 void CH263Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* data, size_t& data_size)
 {
   unsigned l_uiDecodedSize = 0;
+  packet_is_part_of_key_frame_ = false;
+  frames_in_packet_ = 0;
   data_size = 0;
   if (payload == nullptr || data == nullptr || payload_size < 2) return;
   char H263PayloadOffset = 0;
@@ -33,9 +35,6 @@ void CH263Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* d
   unsigned temp = 0;
 
   bitstream bitstream(payload, payload_size);
-
-  packet_is_part_of_key_frame_ = false;
-  frames_in_packet_ = 0;
 
   if (codec_ == "h263")
   {

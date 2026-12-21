@@ -23,6 +23,11 @@ void CMPEG4VideoObj::get_media(const uint8_t* payload, size_t payload_size, uint
   unsigned l_uiDecodedSize = 0;
   packet_is_part_of_key_frame_ = false;
   frames_in_packet_ = 0;
+  data_size = 0;
+
+  if (nullptr == payload || 0 == payload_size) {
+    return;
+  }
 
 #if 0
   if (NULL != m_pFileMedia)
@@ -46,9 +51,11 @@ void CMPEG4VideoObj::get_media(const uint8_t* payload, size_t payload_size, uint
 #if 0
     fwrite(payload, payload_size, 1, m_pFileMedia);
 #else
-    memcpy(data, payload, payload_size);
+    if (nullptr != data) {
+      memcpy(data, payload, payload_size);
+      l_uiDecodedSize = payload_size;
+    }
 #endif
-    l_uiDecodedSize = payload_size;
   }
   data_size = l_uiDecodedSize;
 }
