@@ -15,6 +15,7 @@ are compared against process.
 With rtp_detect.js, the WebAssembly detect build has to report the same detect metrics.
 """
 
+import ast
 import importlib.util
 import json
 import struct
@@ -88,9 +89,13 @@ def compare_detect(name, source, actual, expected):
             if published(got.get(field)) != published(row[field]):
                 return fail("%s %s: got %r want %r" % (label, field, got.get(field), row[field]))
         for field in ("media_bytes", "probe_bytes", "padding_bytes"):
+            if (field in got) != (field in row):
+                return fail("%s %s presence: got %r want %r" % (label, field, field in got, field in row))
             if field in row and got.get(field) != row[field]:
                 return fail("%s %s: got %r want %r" % (label, field, got.get(field), row[field]))
         for field in ("media_bitrate_bps", "probe_bitrate_bps"):
+            if (field in got) != (field in row):
+                return fail("%s %s presence: got %r want %r" % (label, field, field in got, field in row))
             if field in row and published(got.get(field)) != published(row[field]):
                 return fail("%s %s: got %r want %r" % (label, field, got.get(field), row[field]))
         got_pts = got.get("payload_types")
@@ -1453,7 +1458,6 @@ def files_of(out, generated):
     return (
         (out / generated["pcap_name"]).read_bytes(),
         (out / generated["sdp_name"]).read_bytes(),
-        (out / generated["expected_name"]).read_text(encoding="utf-8"),
     )
 
 
@@ -1463,7 +1467,7 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         return fail("%s name field is %r" % (scenario_path.name, document.get("name")))
     library = gen.generate(scenario_path)
     again = gen.generate(scenario_path)
-    if library["pcap"] != again["pcap"] or library["sdp"] != again["sdp"] or library["expected_text"] != again["expected_text"]:
+    if library["pcap"] != again["pcap"] or library["sdp"] != again["sdp"]:
         return fail("%s generator output changed between calls" % name)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1479,7 +1483,7 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
                 return fail(result.stderr or result.stdout or "generator failed")
         if files_of(first, library) != files_of(second, library):
             return fail("%s CLI output is not byte-identical" % name)
-        if files_of(first, library) != (library["pcap"], library["sdp"], library["expected_text"]):
+        if files_of(first, library) != (library["pcap"], library["sdp"]):
             return fail("%s CLI output differs from the library" % name)
         shifted = subprocess.run(
             [sys.executable, str(GENERATOR), str(scenario_path), "--out", str(other), "--seed", str(document["seed"] + 1)],
@@ -1487,11 +1491,9 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         )
         if shifted.returncode != 0:
             return fail(shifted.stderr or shifted.stdout or "generator failed")
-        other_pcap, other_sdp, other_expected = files_of(other, library)
+        other_pcap, other_sdp = files_of(other, library)
         if other_pcap == library["pcap"] or other_sdp == library["sdp"]:
             return fail("%s seed did not change the capture" % name)
-        if json.loads(other_expected)["detect"] != json.loads(library["expected_text"])["detect"]:
-            return fail("%s seed changed the expected detect metrics" % name)
         problems = hygiene.check_pcap(first / library["pcap_name"])
         if problems:
             return fail("\n".join(problems))
@@ -1532,7 +1534,7 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
             return fail("missing committed expected file %s" % committed_path.name)
         committed_text = committed_path.read_text(encoding="utf-8")
         status, committed = check_expected_text(
-            name, document, library, committed_text, committed_path.name, gen,
+            name, document, committed_text, committed_path.name, gen,
         )
         if status:
             return status
@@ -1548,6 +1550,10 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         if status:
             return status
         status = check_detected_extension(name, document, native)
+        if status:
+            return status
+        other_native = run_json([tool, str(other / library["pcap_name"]), "--json"])
+        status = compare_detect(name, "seed+1", other_native, committed)
         if status:
             return status
         memory = run_json([tool, str(capture), "--memory", "--json"])
@@ -1572,6 +1578,23 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
 
 
 EXPECTED_KEYS = ("detect", "process", "scenario", "seed")
+DETECT_KEYS = (
+    "candidates", "dtls_packets", "error", "packets_read",
+    "rtcp_packets", "rtp_packets", "sip_packets", "stun_packets",
+)
+DETECT_CANDIDATE_KEYS = (
+    "clock_rate", "codec", "codec_source", "dst_ip", "dst_port",
+    "duration_seconds", "encoding_parameters", "first_timestamp", "flags",
+    "jitter_seconds", "kind", "last_timestamp", "packet_count",
+    "packets_lost_estimate", "payload_types", "rtcp_packets",
+    "selected_by_default", "seq_first", "seq_last", "sequence_gaps",
+    "src_ip", "src_port", "ssrc", "suspicious", "transport",
+)
+DETECT_PADDING_KEYS = (
+    "media_bitrate_bps", "media_bytes", "padding_bytes",
+    "probe_bitrate_bps", "probe_bytes",
+)
+PAYLOAD_TYPE_KEYS = ("codec", "codec_source", "packets", "pt")
 PROCESS_FIELDS = (
     "ssrc", "codec", "clock_rate", "packets", "lost_packets", "duplicates",
     "out_of_order", "sequence_errors", "rfc3550_jitter_ms", "network_jitter_seconds",
@@ -1582,7 +1605,55 @@ PROCESS_FIELDS = (
 )
 
 
-def check_expected_text(name, document, library, committed_text, committed_name, gen):
+def check_detect_schema(name, detect):
+    if not isinstance(detect, dict):
+        return fail("%s expected detect block must be a JSON object" % name)
+    detect_keys = set(DETECT_KEYS)
+    extra = set(detect) - detect_keys
+    if extra:
+        return fail("%s expected detect block has unknown keys: %s" % (name, ", ".join(sorted(extra))))
+    missing = detect_keys - set(detect)
+    if missing:
+        return fail("%s expected detect block is missing keys: %s" % (name, ", ".join(sorted(missing))))
+    candidates = detect["candidates"]
+    if not isinstance(candidates, list) or not candidates:
+        return fail("%s expected detect block is missing candidates" % name)
+    base_keys = set(DETECT_CANDIDATE_KEYS)
+    pad_keys = set(DETECT_PADDING_KEYS)
+    pt_keys = set(PAYLOAD_TYPE_KEYS)
+    for index, row in enumerate(candidates):
+        if not isinstance(row, dict):
+            return fail("%s detect candidate %s must be a JSON object" % (name, index))
+        row_keys = set(row)
+        row_extra = row_keys - (base_keys | pad_keys)
+        if row_extra:
+            return fail(
+                "%s detect candidate %s has unknown keys: %s" % (name, index, ", ".join(sorted(row_extra)))
+            )
+        row_missing = base_keys - row_keys
+        if row_missing:
+            return fail(
+                "%s detect candidate %s is missing %s" % (name, index, ", ".join(sorted(row_missing)))
+            )
+        present_pad = row_keys & pad_keys
+        if present_pad and present_pad != pad_keys:
+            return fail(
+                "%s detect candidate %s has partial padding keys: missing %s"
+                % (name, index, ", ".join(sorted(pad_keys - present_pad)))
+            )
+        flags = row["flags"]
+        if not isinstance(flags, list) or any(not isinstance(item, str) for item in flags):
+            return fail("%s detect candidate %s flags must be a list of names" % (name, index))
+        pts = row["payload_types"]
+        if not isinstance(pts, list) or not pts:
+            return fail("%s detect candidate %s payload_types must be a non-empty list" % (name, index))
+        for pt_index, pt in enumerate(pts):
+            if not isinstance(pt, dict) or set(pt) != pt_keys:
+                return fail("%s detect candidate %s payload_types[%s] schema mismatch" % (name, index, pt_index))
+    return 0
+
+
+def check_expected_text(name, document, committed_text, committed_name, gen):
     committed = json.loads(committed_text)
     if not isinstance(committed, dict):
         return fail("%s expected file %s must be a JSON object" % (name, committed_name)), None
@@ -1593,25 +1664,21 @@ def check_expected_text(name, document, library, committed_text, committed_name,
     missing = expected_keys - set(committed)
     if missing:
         return fail("%s expected file is missing keys: %s" % (name, ", ".join(sorted(missing)))), None
-    generated = json.loads(library["expected_text"])
-    if committed["scenario"] != generated["scenario"] or committed["scenario"] != document.get("name"):
+    if committed["scenario"] != document.get("name"):
         return fail(
             "%s expected scenario is %r, want %r" % (name, committed["scenario"], document.get("name"))
         ), None
     if (
         isinstance(committed["seed"], bool)
         or not isinstance(committed["seed"], int)
-        or committed["seed"] != generated["seed"]
         or committed["seed"] != document.get("seed")
     ):
         return fail(
             "%s expected seed is %r, want %r" % (name, committed["seed"], document.get("seed"))
         ), None
-    if committed["detect"] != generated["detect"]:
-        return fail(
-            "%s regenerated detect metrics differ from %s; "
-            "run generate_scenario.py --update to refresh them" % (name, committed_name)
-        ), None
+    status = check_detect_schema(name, committed["detect"])
+    if status:
+        return status, None
     process_rows = committed["process"]
     if not isinstance(process_rows, list) or not process_rows:
         return fail("%s is missing committed process metrics" % name), None
@@ -1629,9 +1696,7 @@ def check_expected_text(name, document, library, committed_text, committed_name,
             return fail(
                 "%s process stream %s is missing %s" % (name, index, ", ".join(sorted(row_missing)))
             ), None
-    canonical = dict(library["expected"])
-    canonical["process"] = process_rows
-    if committed_text != gen.dump_expected(canonical):
+    if committed_text != gen.dump_expected(committed):
         return fail(
             "%s expected file %s is not in canonical six-decimal format; "
             "run generate_scenario.py --update to refresh it" % (name, committed_name)
@@ -1649,15 +1714,7 @@ def check_stacked_transforms(gen, hygiene, tool, wasm_js):
     def run_stacked(label, scenario, extra_check=None):
         name = scenario["name"]
         entry = manifest[name]
-        pcap, sdp, expected = gen.build(scenario, entry, scenario["seed"])
-        expected_text = gen.dump_expected(expected)
-        parsed_expected = json.loads(expected_text)
-        if gen.dump_expected(parsed_expected) != expected_text:
-            return fail("%s stacked expected output is not in canonical six-decimal format" % label)
-        for row in parsed_expected["detect"]["candidates"]:
-            row["key"] = "udp|%s:%s|%s:%s|%s" % (
-                row["src_ip"], row["src_port"], row["dst_ip"], row["dst_port"], row["ssrc"],
-            )
+        pcap, sdp = gen.build(scenario, entry, scenario["seed"])
         media = iter_rtp(pcap, scenario_pts(scenario))
         status = check_padding(name, scenario, media, sdp)
         if status:
@@ -1665,10 +1722,6 @@ def check_stacked_transforms(gen, hygiene, tool, wasm_js):
         status = check_impairments(name, scenario, media, sdp, gen)
         if status:
             return fail("%s: impairment check failed" % label)
-        if extra_check is not None:
-            status = extra_check(parsed_expected, media)
-            if status:
-                return status
         with tempfile.TemporaryDirectory() as tmp:
             capture = Path(tmp) / entry["path"]
             capture.write_bytes(pcap)
@@ -1676,9 +1729,22 @@ def check_stacked_transforms(gen, hygiene, tool, wasm_js):
             if problems:
                 return fail("%s: %s" % (label, "\n".join(problems)))
             native = run_json([tool, str(capture), "--json"])
-            status = compare_detect(label, "libpcap", native, parsed_expected)
+            expected = gen.expected_from_detect(name, scenario["seed"], native)
+            expected_text = gen.dump_expected(expected)
+            parsed_expected = json.loads(expected_text)
+            if gen.dump_expected(parsed_expected) != expected_text:
+                return fail("%s stacked expected output is not in canonical six-decimal format" % label)
+            status = check_detect_schema(label, parsed_expected["detect"])
             if status:
                 return status
+            for row in parsed_expected["detect"]["candidates"]:
+                row["key"] = "udp|%s:%s|%s:%s|%s" % (
+                    row["src_ip"], row["src_port"], row["dst_ip"], row["dst_port"], row["ssrc"],
+                )
+            if extra_check is not None:
+                status = extra_check(parsed_expected, media)
+                if status:
+                    return status
             memory = run_json([tool, str(capture), "--memory", "--json"])
             status = compare_detect(label, "memory", memory, parsed_expected)
             if status:
@@ -1706,9 +1772,22 @@ def check_stacked_transforms(gen, hygiene, tool, wasm_js):
     s_probe_wrap["streams"][0]["padding"] = {"kind": "probe", "bytes": 16}
 
     def check_probe_wrap(exp, _media):
-        cand = exp["detect"]["candidates"][0]
+        stream = s_probe_wrap["streams"][0]
+        cands = exp["detect"]["candidates"]
+        if len(cands) != 1:
+            return fail("probe+seq_wrap candidate count is %s, want 1" % len(cands))
+        cand = cands[0]
         if cand["seq_first"] != 65530 or cand["packets_lost_estimate"] != 0 or cand["sequence_gaps"] != 0:
             return fail("probe+seq_wrap corrupted sequence metrics: %r" % (cand,))
+        if cand["packet_count"] != 2 * stream["packets"] or cand["jitter_seconds"] != 0.0:
+            return fail("probe+seq_wrap probe exclusion or count wrong: %r" % (cand,))
+        if (
+            cand["media_bytes"] != stream["packets"] * stream["payload_bytes"]
+            or cand["probe_bytes"] != stream["packets"] * 16
+            or cand["padding_bytes"] != 0
+            or cand["flags"]
+        ):
+            return fail("probe+seq_wrap padding split or flags wrong: %r" % (cand,))
         return 0
 
     status = run_stacked("probe+seq_wrap", s_probe_wrap, check_probe_wrap)
@@ -1726,10 +1805,21 @@ def check_stacked_transforms(gen, hygiene, tool, wasm_js):
     s_probe_stack["streams"][0]["padding"] = {"kind": "probe", "bytes": 16}
 
     def check_probe_stack(exp, _media):
+        stream = s_probe_stack["streams"][0]
         cand = exp["detect"]["candidates"][0]
-        dropped = dropped_indexes(gen, s_probe_stack["streams"][0])
+        dropped = dropped_indexes(gen, stream)
+        delivered = stream["packets"] - len(dropped)
         if cand["seq_first"] != 65530 or cand["packets_lost_estimate"] != 2 * len(dropped):
             return fail("probe+multi-impairment lost=%s want %s" % (cand["packets_lost_estimate"], 2 * len(dropped)))
+        if (
+            cand["packet_count"] != 2 * delivered
+            or cand["media_bytes"] != delivered * stream["payload_bytes"]
+            or cand["probe_bytes"] != delivered * 16
+            or cand["padding_bytes"] != 0
+            or cand["jitter_seconds"] is None
+            or cand["jitter_seconds"] <= 0.0
+        ):
+            return fail("probe+multi-impairment padding/jitter metrics wrong: %r" % (cand,))
         return 0
 
     status = run_stacked("probe+multi-impairment", s_probe_stack, check_probe_stack)
@@ -1742,8 +1832,21 @@ def check_stacked_transforms(gen, hygiene, tool, wasm_js):
     s_probe_reorder["streams"][0]["padding"] = {"kind": "probe", "bytes": 16}
 
     def check_probe_reorder(exp, _media):
-        if len(exp["detect"]["candidates"]) != 2:
-            return fail("probe+reorder+ssrc_change candidate count is %s, want 2" % len(exp["detect"]["candidates"]))
+        stream = s_probe_reorder["streams"][0]
+        cands = exp["detect"]["candidates"]
+        if len(cands) != 2:
+            return fail("probe+reorder+ssrc_change candidate count is %s, want 2" % len(cands))
+        if sum(row["packet_count"] for row in cands) != 2 * stream["packets"]:
+            return fail("probe+reorder+ssrc_change total packet_count mismatch")
+        for row in cands:
+            media_pkts = row["packet_count"] // 2
+            if (
+                row["packet_count"] % 2 != 0
+                or row["media_bytes"] != media_pkts * stream["payload_bytes"]
+                or row["probe_bytes"] != media_pkts * 16
+                or row["padding_bytes"] != 0
+            ):
+                return fail("probe+reorder+ssrc_change padding split wrong: %r" % (row,))
         return 0
 
     status = run_stacked("probe+reorder+ssrc_change", s_probe_reorder, check_probe_reorder)
@@ -1755,9 +1858,18 @@ def check_stacked_transforms(gen, hygiene, tool, wasm_js):
     s_probe_drop["streams"][0]["drop"] = [2, 5]
 
     def check_probe_drop(exp, _media):
+        stream = s_probe_drop["streams"][0]
         cand = exp["detect"]["candidates"][0]
         if cand["packet_count"] != 12 or cand["packets_lost_estimate"] != 4 or cand["sequence_gaps"] != 2:
             return fail("probe+drop corrupted loss metrics: %r" % (cand,))
+        if (
+            cand["jitter_seconds"] != 0.0
+            or cand["media_bytes"] != 6 * stream["payload_bytes"]
+            or cand["probe_bytes"] != 6 * 16
+            or cand["padding_bytes"] != 0
+            or cand["flags"]
+        ):
+            return fail("probe+drop padding or jitter exclusion wrong: %r" % (cand,))
         return 0
 
     status = run_stacked("probe+drop", s_probe_drop, check_probe_drop)
@@ -1769,7 +1881,31 @@ def check_stacked_transforms(gen, hygiene, tool, wasm_js):
     s_trailer_rtx["streams"][0]["impairment"]["seq_wrap"] = {"lead": 6}
     s_trailer_rtx["streams"][0]["impairment"]["random_loss"] = {"seed": 2, "probability_ppm": 100000}
     s_trailer_rtx["streams"][0]["padding"] = {"kind": "trailer", "bytes": 8}
-    status = run_stacked("trailer+seq_wrap+union_loss+rtx", s_trailer_rtx)
+
+    def check_trailer_rtx(exp, _media):
+        primary = s_trailer_rtx["streams"][0]
+        dropped = dropped_indexes(gen, primary)
+        delivered = primary["packets"] - len(dropped)
+        cands = exp["detect"]["candidates"]
+        if len(cands) != 2:
+            return fail("trailer+seq_wrap+union_loss+rtx candidate count is %s, want 2" % len(cands))
+        by_pt = {row["payload_types"][0]["pt"]: row for row in cands}
+        prim = by_pt[primary["payload_type"]]
+        rtx = by_pt[s_trailer_rtx["streams"][1]["payload_type"]]
+        if (
+            prim["seq_first"] != 65530
+            or prim["packet_count"] != delivered
+            or prim["packets_lost_estimate"] != len(dropped)
+            or prim["media_bytes"] != delivered * primary["payload_bytes"]
+            or prim["padding_bytes"] != delivered * 8
+            or prim["probe_bytes"] != 0
+            or prim["probe_bitrate_bps"] != 0.0
+            or rtx["packet_count"] != len(dropped)
+        ):
+            return fail("trailer+seq_wrap+union_loss+rtx detect metrics wrong: %r" % (cands,))
+        return 0
+
+    status = run_stacked("trailer+seq_wrap+union_loss+rtx", s_trailer_rtx, check_trailer_rtx)
     if status:
         return status
 
@@ -1780,9 +1916,19 @@ def check_stacked_transforms(gen, hygiene, tool, wasm_js):
     s_malformed_dup["streams"][0]["padding"] = {"kind": "malformed", "oversize": 200}
 
     def check_malformed_dup(exp, media):
+        stream = s_malformed_dup["streams"][0]
         cand = exp["detect"]["candidates"][0]
-        if "padding_malformed" not in cand["flags"]:
-            return fail("malformed+dup missing padding_malformed flag")
+        if "padding_malformed" not in cand["flags"] or not cand["suspicious"] or cand["selected_by_default"]:
+            return fail("malformed+dup missing padding_malformed flag or suspicious state: %r" % (cand,))
+        if (
+            cand["seq_first"] != 65530
+            or cand["packets_lost_estimate"] != 0
+            or cand["sequence_gaps"] != 0
+            or cand["probe_bytes"] != 0
+            or cand["padding_bytes"] != 0
+            or cand["media_bytes"] != cand["packet_count"] * (stream["payload_bytes"] + 1)
+        ):
+            return fail("malformed+dup padding accounting wrong: %r" % (cand,))
         by_seq = {}
         for pkt in media:
             by_seq.setdefault(pkt["seq"], []).append(pkt["payload"])
@@ -1801,7 +1947,32 @@ def check_stacked_transforms(gen, hygiene, tool, wasm_js):
         "seq_wrap": {"lead": 4},
         "random_loss": {"seed": 2, "probability_ppm": 250000},
     }
-    status = run_stacked("only+seq_wrap+random_loss", s_only_wrap)
+
+    def check_only_wrap(exp, _media):
+        rtx_stream = s_only_wrap["streams"][1]
+        dropped = set(dropped_indexes(gen, rtx_stream))
+        kept = [index for index in range(rtx_stream["packets"]) if index not in dropped]
+        delivered = len(kept)
+        span_lost = (kept[-1] - kept[0] + 1) - delivered
+        cands = exp["detect"]["candidates"]
+        if len(cands) != 2:
+            return fail("only+seq_wrap+random_loss candidate count is %s, want 2" % len(cands))
+        by_pt = {row["payload_types"][0]["pt"]: row for row in cands}
+        rtx = by_pt[rtx_stream["payload_type"]]
+        if (
+            rtx["jitter_seconds"] is not None
+            or rtx["packet_count"] != delivered
+            or rtx["packets_lost_estimate"] != span_lost
+            or rtx["media_bytes"] != 0
+            or rtx["media_bitrate_bps"] != 0.0
+            or rtx["padding_bytes"] != 0
+            or rtx["probe_bytes"] != delivered * 16
+            or rtx["probe_bitrate_bps"] <= 0.0
+        ):
+            return fail("only+seq_wrap+random_loss probe metrics wrong: %r" % (rtx,))
+        return 0
+
+    status = run_stacked("only+seq_wrap+random_loss", s_only_wrap, check_only_wrap)
     if status:
         return status
 
@@ -1898,27 +2069,113 @@ def check_stacked_transforms(gen, hygiene, tool, wasm_js):
     return 0
 
 
-def check_update_format():
-    """generate_scenario.py --update keeps process metrics in canonical six-decimal format."""
-    scenario_src = SCENARIOS / "pcmu_clean.json"
-    expected_src = SCENARIOS / "pcmu-clean.expected.json"
-    want_text = expected_src.read_text(encoding="utf-8")
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        scenario_copy = root / scenario_src.name
-        expected_copy = root / expected_src.name
-        out_dir = root / "out"
-        scenario_copy.write_text(scenario_src.read_text(encoding="utf-8"), encoding="utf-8")
-        drifted = json.dumps(json.loads(want_text), indent=2, sort_keys=True) + "\n"
-        expected_copy.write_text(drifted, encoding="utf-8")
-        result = subprocess.run(
-            [sys.executable, str(GENERATOR), str(scenario_copy), "--out", str(out_dir), "--update"],
-            check=False, capture_output=True, text=True,
+BANNED_DETECT_FUNCTIONS = (
+    "sequence_metrics",
+    "jitter_seconds",
+    "padding_totals",
+    "flag_names",
+    "backward_timestamps",
+    "uint32_delta",
+    "capture_seconds",
+    "candidate_for",
+    "candidates_for_sent",
+)
+BANNED_DETECT_LITERALS = (
+    "rtcp_reserved_pt",
+    "few_packets",
+    "seq_non_monotonic",
+    "seq_erratic",
+    "ts_non_monotonic",
+    "padding_malformed",
+    "packets_lost_estimate",
+    "sequence_gaps",
+    "jitter_seconds",
+    "media_bitrate_bps",
+    "probe_bitrate_bps",
+    "selected_by_default",
+    "padding_bytes",
+    "probe_bytes",
+    "media_bytes",
+)
+BANNED_DETECT_REFS = ("detect.cpp", "note_sequence", "note_jitter", "finish_rtp")
+
+
+def check_generator_source_has_no_detect_duplication(source_text, label="tests/data/generate_scenario.py"):
+    """Guard against re-introducing a Python re-implementation of engine/detect.cpp."""
+    tree = ast.parse(source_text, filename=label)
+    defined = {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    bad_funcs = sorted(defined & set(BANNED_DETECT_FUNCTIONS))
+    if bad_funcs:
+        return fail(
+            "%s must not duplicate engine/detect.cpp logic (found %s); "
+            "derive detect metrics from rtp_detect instead" % (label, ", ".join(bad_funcs))
         )
-        if result.returncode != 0:
-            return fail("generate_scenario.py --update failed: %s" % (result.stderr or result.stdout))
-        if expected_copy.read_text(encoding="utf-8") != want_text:
-            return fail("generate_scenario.py --update did not preserve canonical six-decimal format")
+    literals = {
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+    bad_literals = sorted(literals & set(BANNED_DETECT_LITERALS))
+    if bad_literals:
+        return fail(
+            "%s must not hard-code detect.cpp flags or metric keys (found %s); "
+            "rtp_detect is the single source of truth" % (label, ", ".join(bad_literals))
+        )
+    for token in BANNED_DETECT_REFS:
+        if token in source_text:
+            return fail(
+                "%s references %s; do not mirror C++ detect logic in Python" % (label, token)
+            )
+    return 0
+
+
+def check_no_duplicate_detect_logic(gen):
+    source = GENERATOR.read_text(encoding="utf-8")
+    status = check_generator_source_has_no_detect_duplication(source)
+    if status:
+        return status
+    if not hasattr(gen, "run_rtp_detect") or not hasattr(gen, "normalize_detect"):
+        return fail("generate_scenario.py must derive detect metrics via run_rtp_detect / normalize_detect")
+    sample = gen.generate(SCENARIOS / "pcmu_clean.json")
+    if "expected" in sample or "expected_text" in sample:
+        return fail("generate_scenario.generate() must not synthesize detect metrics in Python")
+    return 0
+
+
+def check_update_format(tool):
+    """generate_scenario.py --update derives detect from rtp_detect and keeps canonical six-decimal format."""
+    cases = (
+        ("pcmu_clean.json", "pcmu-clean.expected.json"),
+        ("pad_probe.json", "pad-probe.expected.json"),
+        ("pad_malformed.json", "pad-malformed.expected.json"),
+    )
+    for scenario_name, expected_name in cases:
+        scenario_src = SCENARIOS / scenario_name
+        expected_src = SCENARIOS / expected_name
+        want_text = expected_src.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scenario_copy = root / scenario_src.name
+            expected_copy = root / expected_src.name
+            out_dir = root / "out"
+            scenario_copy.write_text(scenario_src.read_text(encoding="utf-8"), encoding="utf-8")
+            drifted = json.dumps(json.loads(want_text), indent=2, sort_keys=True) + "\n"
+            expected_copy.write_text(drifted, encoding="utf-8")
+            result = subprocess.run(
+                [
+                    sys.executable, str(GENERATOR), str(scenario_copy),
+                    "--out", str(out_dir), "--rtp-detect", str(tool), "--update",
+                ],
+                check=False, capture_output=True, text=True,
+            )
+            if result.returncode != 0:
+                return fail("generate_scenario.py --update failed for %s: %s" % (scenario_name, result.stderr or result.stdout))
+            if expected_copy.read_text(encoding="utf-8") != want_text:
+                return fail("generate_scenario.py --update did not reproduce %s in canonical six-decimal format" % expected_name)
     return 0
 
 
@@ -2103,6 +2360,9 @@ def main() -> int:
     status = writer_checks(writer)
     if status:
         return status
+    status = check_no_duplicate_detect_logic(gen)
+    if status:
+        return status
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     registered = manifest.get("scenarios")
     if not isinstance(registered, dict) or not registered:
@@ -2121,7 +2381,7 @@ def main() -> int:
             return fail("%s: %s" % (name, error))
         if status:
             return status
-    status = check_update_format()
+    status = check_update_format(tool)
     if status:
         return status
     status = check_stacked_transforms(gen, hygiene, tool, wasm_js)

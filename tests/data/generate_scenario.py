@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn a scenario file into a pcap, a matching SDP, and expected detect metrics.
+"""Turn a scenario file into a pcap and a matching SDP.
 
 The scenario names the traffic. tests/data/synthetic_call.json holds the
 capture file name, the stream keys, and the ports. Output bytes depend only
@@ -83,19 +83,20 @@ Unsupported stacks (such as probe with duplicate, mitigation repairing a
 probe/only or SSRC-changing primary, or jitter wide enough to cross the
 500 us probe/duplicate offset) are rejected.
 
-The expected file's "detect" object is the rtp_detect --json metrics for
-this capture: file counts and one candidate per stream. Floats are written
-at six decimal places through dump_expected. The copies under
-tests/data/scenarios/ are committed and also carry "process" metrics; pass
---update to regenerate detect metrics while preserving an existing "process"
-block in canonical six-decimal format. The test fails if a committed file
-drifts in metrics, schema, or formatting.
+The expected file's "detect" object comes from rtp_detect --json rather than
+a second Python detector implementation. Floats are written at six decimal
+places through dump_expected. The copies under tests/data/scenarios/ are
+committed and also carry "process" metrics; pass --update (and optionally
+--rtp-detect PATH) to derive detect metrics from rtp_detect while preserving
+an existing "process" block in canonical six-decimal format. The test fails
+if a committed file drifts in metrics, schema, or formatting.
 """
 
 import argparse
 import json
 import math
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -106,6 +107,7 @@ import scenario_writer as packets  # noqa: E402
 
 MANIFEST_PATH = Path(__file__).with_name("synthetic_call.json")
 SCENARIO_DIR = Path(__file__).with_name("scenarios")
+DEFAULT_RTP_DETECT = Path(__file__).resolve().parents[2] / "build" / "rtp_detect"
 SIP_PORT = 5060
 # Gap between the INVITE and the first media timestamp, when SDP is embedded.
 SIP_LEAD_US = 20_000
@@ -1116,7 +1118,7 @@ def apply_padding(stream, items):
             probe["seq"] = (base + 1) & 0xFFFF
             probe["ts_offset"] = item["ts_offset"] + 500
             probe["payload"] = bytes(count - 1) + bytes((count,))
-            probe["padding_form"] = "probe"
+            probe["padding"] = True
             probe["marker"] = False
             out.append(probe)
         return out
@@ -1125,14 +1127,14 @@ def apply_padding(stream, items):
         packet = dict(item)
         if kind == "only":
             packet["payload"] = bytes(count - 1) + bytes((count,))
-            packet["padding_form"] = "probe"
+            packet["padding"] = True
         elif kind == "trailer":
             packet["payload"] = bytes(item["payload"]) + bytes(count - 1) + bytes((count,))
-            packet["padding_form"] = "trailer"
+            packet["padding"] = True
         elif kind == "malformed":
             extra = 0 if item["index"] % 2 == 0 else spec["oversize"]
             packet["payload"] = bytes(item["payload"]) + bytes((extra,))
-            packet["padding_form"] = "malformed"
+            packet["padding"] = True
         else:
             die("%s padding kind is not implemented" % stream["key"])
         out.append(packet)
@@ -1142,25 +1144,6 @@ def apply_padding(stream, items):
         if not has_zero or not has_over:
             die("%s malformed padding needs both zero and oversized packets after loss" % stream["key"])
     return out
-
-
-def padding_totals(sent):
-    media = probe = trailer = malformed = 0
-    for item in sent:
-        form = item.get("padding_form")
-        body = item["payload"]
-        if form == "probe":
-            probe += len(body)
-        elif form == "trailer":
-            count = body[-1]
-            media += len(body) - count
-            trailer += count
-        elif form == "malformed":
-            malformed += 1
-            media += len(body)
-        else:
-            media += len(body)
-    return media, probe, trailer, malformed
 
 
 def mitigation_items(primary, source, delivered, repair):
@@ -1233,7 +1216,7 @@ def media_payload(rng, stream, kind, size, lbrr, level):
 
 
 def make_item(stream, offset_us, seq, timestamp, payload, payload_type, marker):
-    fmt = format_for(stream, payload_type)
+    format_for(stream, payload_type)
     return {
         "ts_offset": offset_us,
         "seq": seq & 0xFFFF,
@@ -1241,7 +1224,6 @@ def make_item(stream, offset_us, seq, timestamp, payload, payload_type, marker):
         "payload": payload,
         "payload_type": payload_type,
         "marker": marker,
-        "clock_rate": fmt["clock_rate"],
         "stream": stream,
     }
 
@@ -1607,249 +1589,6 @@ def render_sip(sdp, src_ip, name):
     return "\r\n".join(headers).encode("ascii")
 
 
-def uint32_delta(curr, prev):
-    curr &= 0xFFFFFFFF
-    prev &= 0xFFFFFFFF
-    if curr < 0x3FFFFFFF and prev > 0xBFFFFFFF:
-        return curr + (0xFFFFFFFF - prev + 1)
-    if prev < 0x3FFFFFFF and curr > 0xBFFFFFFF:
-        return -(prev + (0xFFFFFFFF - curr + 1))
-    diff = curr - prev
-    if diff >= 2**31:
-        diff -= 2**32
-    return diff
-
-
-def capture_seconds(timestamp_us):
-    sec, usec = divmod(int(timestamp_us), 1_000_000)
-    return sec + usec / 1_000_000.0
-
-
-def sequence_metrics(seqs):
-    """The sequence half of engine/detect.cpp note_sequence / finish_rtp."""
-    state = {
-        "have": False,
-        "base": 0,
-        "max_seq": 0,
-        "cycles": 0,
-        "unique": 0,
-        "gaps": 0,
-        "backward": 0,
-        "seen": set(),
-    }
-    for seq in seqs:
-        seq &= 0xFFFF
-        if not state["have"]:
-            state["have"] = True
-            state["base"] = seq
-            state["max_seq"] = seq
-            state["unique"] = 1
-            state["seen"].add(seq)
-            continue
-        forward = (seq - state["max_seq"]) & 0xFFFF
-        if forward == 0:
-            continue
-        if forward < 0x8000:
-            if seq < state["max_seq"]:
-                state["cycles"] += 1
-            if forward > 1:
-                state["gaps"] += 1
-            state["max_seq"] = seq
-            extended = (state["cycles"] << 16) | seq
-        else:
-            state["backward"] += 1
-            extended = (state["cycles"] << 16) | seq
-            if extended > (state["cycles"] << 16) + state["max_seq"] and state["cycles"] > 0:
-                extended -= 0x10000
-        if extended not in state["seen"]:
-            state["seen"].add(extended)
-            state["unique"] += 1
-    extended_max = (state["cycles"] << 16) | state["max_seq"]
-    expected = extended_max - state["base"] + 1
-    lost = expected - state["unique"] if expected > state["unique"] else 0
-    return state["base"], state["max_seq"], state["gaps"], lost, state["backward"]
-
-
-def jitter_seconds(sent):
-    """RFC 3550 smoothing from engine/detect.cpp note_jitter.
-
-    A packet whose clock differs from the clock already in use is ignored
-    and does not move the previous arrival or timestamp. Returns the jitter
-    and the clock that was used, or (None, 0) when jitter is not known.
-    """
-    if len(sent) < 2:
-        return None, 0
-    jitter = 0.0
-    started = False
-    prev_arrival = 0.0
-    prev_ts = 0
-    locked = 0
-    for item in sent:
-        # Same exclusion as detect.cpp: padding-only probes are not jitter.
-        if item.get("padding_form") == "probe":
-            continue
-        clock = item["clock_rate"]
-        arrival = capture_seconds(item["ts"])
-        if clock <= 0:
-            continue
-        if locked and locked != clock:
-            continue
-        locked = clock
-        if not started:
-            started = True
-            prev_arrival = arrival
-            prev_ts = item["timestamp"]
-            continue
-        delta_arrival = arrival - prev_arrival
-        delta_ts = uint32_delta(item["timestamp"], prev_ts) / float(clock)
-        diff = delta_arrival - delta_ts
-        jitter += (abs(diff) - jitter) / 16.0
-        prev_arrival = arrival
-        prev_ts = item["timestamp"]
-    if not started:
-        return None, 0
-    return jitter, locked
-
-
-def backward_timestamps(timestamps):
-    if len(timestamps) < 2:
-        return 0, 0
-    steps = 0
-    backward = 0
-    for curr, prev in zip(timestamps[1:], timestamps):
-        steps += 1
-        if uint32_delta(curr, prev) < 0:
-            backward += 1
-    return steps, backward
-
-
-def flag_names(packet_count, lost, backward_seq, ts_steps, backward_ts, payload_types, padding_malformed=False):
-    names = []
-    # detect.cpp walks payload types in std::map order, which is the decimal
-    # text, then adds the packet-count flags.
-    for payload_type in sorted(payload_types, key=str):
-        if 72 <= payload_type <= 76:
-            names.append("rtcp_reserved_pt")
-    if packet_count < 5:
-        names.append("few_packets")
-    if packet_count > 1 and backward_seq * 10 > (packet_count - 1) and backward_seq > 2:
-        names.append("seq_non_monotonic")
-    if packet_count >= 5 and lost > packet_count * 3:
-        names.append("seq_erratic")
-    if ts_steps > 0 and backward_ts * 10 > ts_steps and backward_ts > 2:
-        names.append("ts_non_monotonic")
-    if padding_malformed:
-        names.append("padding_malformed")
-    return names
-
-
-def describe_format(stream, fmt):
-    codec = "%s/%d" % (fmt["codec"], fmt["clock_rate"])
-    parameters = "" if fmt["channels"] is None else "%d" % fmt["channels"]
-    source = "sdp" if stream["sdp"] else "static_pt"
-    return codec, parameters, source
-
-
-def candidate_for(stream, sent, rtcp_on_candidate):
-    endpoint = stream["endpoint"]
-    arrivals = [capture_seconds(item["ts"]) for item in sent]
-    timestamps = [item["timestamp"] for item in sent]
-    seq_first, seq_last, gaps, lost, backward_seq = sequence_metrics(item["seq"] for item in sent)
-    ts_steps, backward_ts = backward_timestamps(timestamps)
-    counts = {}
-    for item in sent:
-        counts[item["payload_type"]] = counts.get(item["payload_type"], 0) + 1
-    best_pt = None
-    best_count = 0
-    tied = False
-    for payload_type, count in counts.items():
-        if count > best_count:
-            best_pt = payload_type
-            best_count = count
-            tied = False
-        elif count == best_count:
-            tied = True
-    if tied:
-        die("%s has two payload types with the same packet count" % stream["key"])
-    codec, parameters, source = describe_format(stream, format_for(stream, best_pt))
-    jitter, jitter_clock = jitter_seconds(sent)
-    clock_rate = jitter_clock if jitter is not None else format_for(stream, best_pt)["clock_rate"]
-    media_bytes, probe_bytes, padding_bytes, malformed = padding_totals(sent)
-    flags = flag_names(
-        len(sent), lost, backward_seq, ts_steps, backward_ts, list(counts), malformed > 0,
-    )
-    payload_types = []
-    for payload_type in sorted(counts):
-        row_codec, _row_parameters, row_source = describe_format(stream, format_for(stream, payload_type))
-        payload_types.append({
-            "codec": row_codec,
-            "codec_source": row_source,
-            "packets": counts[payload_type],
-            "pt": payload_type,
-        })
-    row = {
-        "clock_rate": clock_rate,
-        "codec": codec,
-        "codec_source": source,
-        "dst_ip": endpoint["dst_ip"],
-        "dst_port": endpoint["dst_port"],
-        "duration_seconds": arrivals[-1] - arrivals[0],
-        "encoding_parameters": parameters,
-        "first_timestamp": arrivals[0],
-        "flags": flags,
-        "jitter_seconds": jitter,
-        "key": endpoint["key"],
-        "kind": "rtp",
-        "last_timestamp": arrivals[-1],
-        "packet_count": len(sent),
-        "packets_lost_estimate": lost,
-        "payload_types": payload_types,
-        "rtcp_packets": rtcp_on_candidate,
-        "selected_by_default": not flags,
-        "seq_first": seq_first,
-        "seq_last": seq_last,
-        "sequence_gaps": gaps,
-        "src_ip": endpoint["src_ip"],
-        "src_port": endpoint["src_port"],
-        "ssrc": endpoint["ssrc_text"],
-        "suspicious": bool(flags),
-        "transport": "udp",
-    }
-    if probe_bytes or padding_bytes or malformed:
-        duration = arrivals[-1] - arrivals[0]
-        row["media_bytes"] = media_bytes
-        row["padding_bytes"] = padding_bytes
-        row["probe_bytes"] = probe_bytes
-        row["media_bitrate_bps"] = (media_bytes * 8 / duration) if duration > 0 else 0.0
-        row["probe_bitrate_bps"] = (probe_bytes * 8 / duration) if duration > 0 else 0.0
-    return row
-
-
-def candidates_for_sent(stream, sent, rtcp_on_candidate):
-    """One detect candidate per SSRC. An SSRC change is a second candidate."""
-    if not sent:
-        return []
-    groups = {}
-    order = []
-    for item in sent:
-        ssrc = item.get("ssrc", stream["endpoint"]["ssrc"])
-        if ssrc not in groups:
-            groups[ssrc] = []
-            order.append(ssrc)
-        groups[ssrc].append(item)
-    rows = []
-    for ssrc in order:
-        shadow = dict(stream)
-        endpoint = dict(stream["endpoint"])
-        endpoint["ssrc"] = ssrc
-        endpoint["ssrc_text"] = "0x%08x" % ssrc
-        shadow["endpoint"] = endpoint
-        rows.append(candidate_for(
-            shadow, groups[ssrc], rtcp_on_candidate if ssrc == stream["endpoint"]["ssrc"] else 0,
-        ))
-    return rows
-
-
 def ntp_pair(timestamp_us):
     sec, usec = divmod(int(timestamp_us), 1_000_000)
     return sec + NTP_UNIX_OFFSET, (usec << 32) // 1_000_000
@@ -1990,7 +1729,7 @@ def build(scenario, entry, seed):
                 item.get("ssrc", endpoint["ssrc"]),
                 item["payload"],
                 marker=item["marker"],
-                padding=bool(item.get("padding_form")),
+                padding=bool(item.get("padding")),
                 extension=packets.packaging_extension(
                     item["stream"]["extension"],
                     item.get("ext_index", 0),
@@ -2000,7 +1739,6 @@ def build(scenario, entry, seed):
                 ) if item["stream"]["extension"] else b"",
             ),
         })
-    rtcp_count = 0
     for stream in streams:
         if not stream["rtcp_sr"]:
             continue
@@ -2029,7 +1767,6 @@ def build(scenario, entry, seed):
             "dport": stream["rtcp_dst"],
             "payload": report,
         })
-        rtcp_count += 1
     for stream in streams:
         if not stream["pli"]:
             continue
@@ -2045,7 +1782,6 @@ def build(scenario, entry, seed):
             "dport": stream["rtcp_src"],
             "payload": packets.rtcp_pli(stream["pli"]["sender_ssrc"], endpoint["ssrc"]),
         })
-        rtcp_count += 1
     for stream in streams:
         if not stream["rtcp_mux"]:
             continue
@@ -2081,7 +1817,6 @@ def build(scenario, entry, seed):
             "dport": endpoint["src_port"],
             "payload": packets.rtcp_receiver_report(stream["rr_ssrc"]),
         })
-        rtcp_count += 2
 
     units.sort(key=lambda unit: (unit["ts"], unit["tie"], unit["sport"], unit["dport"]))
     frames = []
@@ -2093,36 +1828,57 @@ def build(scenario, entry, seed):
             ),
         ))
     pcap = packets.classic_pcap(frames)
+    return pcap, sdp
 
+
+def normalize_detect(raw):
+    """Shape rtp_detect --json output into the committed expected detect schema.
+
+    Strips the assembled 5-tuple key (allowed only in synthetic_call.json),
+    drops header_extension (checked separately against the scenario spec),
+    and reduces each flag object to its name string.
+    """
+    if not isinstance(raw, dict):
+        die("rtp_detect output must be a JSON object")
     candidates = []
-    for stream, sent in zip(streams, sent_by_stream):
-        endpoint = stream["endpoint"]
-        on_candidate = 0
-        if stream["rtcp_mux"]:
-            on_candidate = 2
-        elif stream["rtcp_sr"]:
-            media = (endpoint["src_ip"], endpoint["src_port"], endpoint["dst_ip"], endpoint["dst_port"])
-            reverse = (endpoint["dst_ip"], endpoint["dst_port"], endpoint["src_ip"], endpoint["src_port"])
-            report_flow = (endpoint["src_ip"], stream["rtcp_src"], endpoint["dst_ip"], stream["rtcp_dst"])
-            if report_flow in (media, reverse):
-                on_candidate = 1
-        candidates.extend(candidates_for_sent(stream, sent, on_candidate))
-    candidates.sort(key=lambda row: (row["first_timestamp"], row["key"]))
-    expected = {
-        "detect": {
-            "candidates": candidates,
-            "dtls_packets": 0,
-            "error": "",
-            "packets_read": len(units),
-            "rtcp_packets": rtcp_count,
-            "rtp_packets": len(rtp_units),
-            "sip_packets": 1 if scenario["sdp"] else 0,
-            "stun_packets": 0,
-        },
-        "scenario": scenario["name"],
+    for item in raw.get("candidates", []):
+        row = dict(item)
+        row.pop("key", None)
+        row.pop("header_extension", None)
+        row["flags"] = [
+            flag["name"] if isinstance(flag, dict) else flag
+            for flag in row.get("flags", [])
+        ]
+        candidates.append(row)
+    out = dict(raw)
+    out["candidates"] = candidates
+    return out
+
+
+def run_rtp_detect(pcap_path, detect_tool=None):
+    tool = Path(detect_tool) if detect_tool else DEFAULT_RTP_DETECT
+    if not tool.is_file():
+        die("rtp_detect binary not found at %s (build engine or pass --rtp-detect)" % tool)
+    result = subprocess.run(
+        [str(tool), str(pcap_path), "--json"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        die("rtp_detect failed: %s" % (result.stderr or result.stdout or "exit %d" % result.returncode))
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        die("rtp_detect did not return valid JSON: %s" % error)
+
+
+def expected_from_detect(scenario_name, seed, detect_json):
+    return {
+        "detect": normalize_detect(detect_json),
+        "scenario": scenario_name,
         "seed": seed,
     }
-    return pcap, sdp, expected
 
 
 def dump_expected(expected):
@@ -2130,7 +1886,7 @@ def dump_expected(expected):
 
     That is the precision rtp_detect and stream_json print. The committed
     expected files are this text. tests/check_scenarios.py fails when a
-    committed file differs from this format or from a fresh detect generation.
+    committed file differs from this format or from rtp_detect output.
     The assembled stream key is left out: it is the 5-tuple below, and the
     manifest scan allows that string only in tests/data/synthetic_call.json.
     """
@@ -2178,48 +1934,64 @@ def generate(scenario_path, seed=None):
     entry = manifest_entry(manifest, scenario["name"])
     used = scenario["seed"] if seed is None else seed
     require_int(used, "seed", 1)
-    pcap, sdp, expected = build(scenario, entry, used)
+    pcap, sdp = build(scenario, entry, used)
     pcap_name, sdp_name, expected_name = output_names(entry)
     return {
         "pcap": pcap,
         "sdp": sdp,
-        "expected": expected,
-        "expected_text": dump_expected(expected),
         "pcap_name": pcap_name,
         "sdp_name": sdp_name,
         "expected_name": expected_name,
         "scenario": scenario,
+        "seed": used,
     }
 
 
-def write_output(generated, out_dir):
+def write_output(generated, out_dir, expected_text=None):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / generated["pcap_name"]).write_bytes(generated["pcap"])
     (out_dir / generated["sdp_name"]).write_bytes(generated["sdp"])
-    (out_dir / generated["expected_name"]).write_text(generated["expected_text"], encoding="utf-8")
+    if expected_text is not None:
+        (out_dir / generated["expected_name"]).write_text(expected_text, encoding="utf-8")
 
 
 def main(argv):
     parser = argparse.ArgumentParser(description="Build a synthetic capture from a scenario file.")
     parser.add_argument("scenario", help="scenario JSON, for example tests/data/scenarios/pcmu_clean.json")
-    parser.add_argument("--out", required=True, help="directory for the pcap, SDP, and expected JSON")
+    parser.add_argument(
+        "--out",
+        required=True,
+        help="directory for the pcap and SDP (plus expected JSON with --rtp-detect or --update)",
+    )
     parser.add_argument("--seed", type=int, help="overrides the seed in the scenario file")
+    parser.add_argument(
+        "--rtp-detect",
+        help="path to rtp_detect binary used to derive detect metrics (defaults to build/rtp_detect for --update)",
+    )
     parser.add_argument(
         "--update",
         action="store_true",
-        help="also write the expected JSON next to the scenario file",
+        help="derive detect metrics from rtp_detect and write the expected JSON next to the scenario file",
     )
     args = parser.parse_args(argv)
     generated = generate(args.scenario, args.seed)
     write_output(generated, args.out)
-    if args.update:
-        if args.seed is not None:
+    written = [generated["pcap_name"], generated["sdp_name"]]
+    if args.update or args.rtp_detect:
+        if args.update and args.seed is not None:
             die("--update uses the seed in the scenario file")
-        dest = Path(args.scenario).resolve().parent / generated["expected_name"]
-        dest.write_text(merged_expected(generated["expected"], dest), encoding="utf-8")
-        print("updated %s" % dest)
-    print("wrote %s, %s, %s" % (generated["pcap_name"], generated["sdp_name"], generated["expected_name"]))
+        pcap_path = Path(args.out) / generated["pcap_name"]
+        detect_json = run_rtp_detect(pcap_path, args.rtp_detect)
+        expected = expected_from_detect(generated["scenario"]["name"], generated["seed"], detect_json)
+        expected_text = dump_expected(expected)
+        (Path(args.out) / generated["expected_name"]).write_text(expected_text, encoding="utf-8")
+        written.append(generated["expected_name"])
+        if args.update:
+            dest = Path(args.scenario).resolve().parent / generated["expected_name"]
+            dest.write_text(merged_expected(expected, dest), encoding="utf-8")
+            print("updated %s" % dest)
+    print("wrote %s" % ", ".join(written))
     return 0
 
 
