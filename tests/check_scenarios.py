@@ -966,29 +966,51 @@ def check_detected_extension(name, scenario, detected):
     return 0
 
 
+def stream_ssrcs(stream, initial_ssrc):
+    ssrcs = {initial_ssrc}
+    spec = stream.get("impairment") or {}
+    if "ssrc_change" in spec:
+        ssrcs.add(spec["ssrc_change"]["ssrc"])
+    return ssrcs
+
+
+def is_probe_packet(packet):
+    body = packet["payload"]
+    return bool(packet["p_bit"] and body and body[-1] == len(body))
+
+
 def check_padding(name, scenario, media, sdp):
-    """The P bit, the count byte, and a contiguous sequence."""
+    """The P bit, the count byte, and sequence invariants with any stacked impairment."""
     padded = [stream for stream in scenario["streams"] if stream.get("padding")]
     if not padded:
         return 0
     bound = {item["stream"]["key"]: item for item in manifest_streams(name, scenario)}
     for stream in padded:
         spec = stream["padding"]
-        ssrc = bound[stream["key"]]["ssrc"]
-        rows = [packet for packet in media if packet["ssrc"] == ssrc]
+        impairment = stream.get("impairment") or {}
+        ssrcs = stream_ssrcs(stream, bound[stream["key"]]["ssrc"])
+        rows = [packet for packet in media if packet["ssrc"] in ssrcs]
         if not rows:
             return fail("%s padding stream has no packets" % name)
         seqs = [packet["seq"] for packet in rows]
-        if any((right - left) & 0xFFFF != 1 for left, right in zip(seqs, seqs[1:])):
+        seq_altered = bool(stream.get("drop")) or any(
+            key in impairment for key in ("random_loss", "gilbert_elliott", "duplicate", "reorder")
+        )
+        if not seq_altered and any((right - left) & 0xFFFF != 1 for left, right in zip(seqs, seqs[1:])):
             return fail("%s padding broke the sequence" % name)
         kind = spec["kind"]
         if kind == "probe":
-            probes = [packet for packet in rows if packet["p_bit"] and packet["payload"][-1] == len(packet["payload"])]
-            media_rows = [packet for packet in rows if not packet["p_bit"]]
-            if len(probes) != len(media_rows) or len(probes) + len(media_rows) != len(rows):
+            if len(rows) % 2 != 0:
                 return fail("%s does not insert one padding-only probe per media packet" % name)
+            for media_pkt, probe_pkt in zip(rows[0::2], rows[1::2]):
+                if media_pkt["p_bit"] or not is_probe_packet(probe_pkt):
+                    return fail("%s does not insert one padding-only probe per media packet" % name)
+                if ((probe_pkt["seq"] - media_pkt["seq"]) & 0xFFFF) != 1:
+                    return fail("%s probe sequence does not follow its media packet" % name)
+                if probe_pkt["timestamp"] != media_pkt["timestamp"] or probe_pkt["ssrc"] != media_pkt["ssrc"]:
+                    return fail("%s probe does not share timestamp and SSRC with its media packet" % name)
         elif kind == "only":
-            if any(not packet["p_bit"] or packet["payload"][-1] != len(packet["payload"]) for packet in rows):
+            if any(not is_probe_packet(packet) for packet in rows):
                 return fail("%s probe packet is not padding-only" % name)
             if b"apt=" not in sdp or b"a=ssrc-group:FID " not in sdp:
                 return fail("%s RTX probes are missing apt or FID" % name)
@@ -1005,21 +1027,36 @@ def check_padding(name, scenario, media, sdp):
                 return fail("%s is missing a zero padding count or an oversized count" % name)
         else:
             return fail("%s padding kind is not checked" % name)
+        if stream.get("drop"):
+            origin = stream["seq_start"]
+            stride = 2 if kind == "probe" else 1
+            media_rows = [packet for packet in rows if not packet["p_bit"]] if kind == "probe" else rows
+            present = {packet["seq"] for packet in media_rows}
+            missing = [
+                index for index in range(stream["packets"])
+                if ((origin + stride * index) & 0xFFFF) not in present
+            ]
+            if missing != sorted(stream["drop"]):
+                return fail("%s padded drop indexes %s, want %s" % (name, missing, sorted(stream["drop"])))
     return 0
 
 
 def dropped_indexes(gen, stream):
     spec = stream.get("impairment") or {}
     count = stream["packets"]
+    dropped = None
     if "random_loss" in spec:
         loss = spec["random_loss"]
-        return gen.random_loss_indexes(count, loss["seed"], loss["probability_ppm"])
+        dropped = set(gen.random_loss_indexes(count, loss["seed"], loss["probability_ppm"]))
     if "gilbert_elliott" in spec:
         loss = spec["gilbert_elliott"]
-        return gen.gilbert_elliott_indexes(
+        burst = gen.gilbert_elliott_indexes(
             count, loss["seed"], loss["p_ppm"], loss["r_ppm"], loss["good_loss_ppm"], loss["bad_loss_ppm"],
         )
-    return None
+        dropped = set(burst) if dropped is None else (dropped | set(burst))
+    if dropped is None:
+        return None
+    return sorted(dropped)
 
 
 def check_impairments(name, scenario, media, sdp, gen):
@@ -1029,8 +1066,10 @@ def check_impairments(name, scenario, media, sdp, gen):
         spec = stream.get("impairment")
         if not spec:
             continue
-        rows = [packet for packet in media if packet["pt"] == stream["payload_type"]]
-        status = check_one_impairment(name, stream, rows, bound[stream["key"]]["ssrc"], gen)
+        ssrc = bound[stream["key"]]["ssrc"]
+        ssrcs = stream_ssrcs(stream, ssrc)
+        rows = [packet for packet in media if packet["ssrc"] in ssrcs and packet["pt"] == stream["payload_type"]]
+        status = check_one_impairment(name, stream, rows, ssrc, gen)
         if status:
             return status
     for repair in scenario["streams"]:
@@ -1045,65 +1084,124 @@ def check_impairments(name, scenario, media, sdp, gen):
 
 def check_one_impairment(name, stream, rows, ssrc, gen):
     spec = stream["impairment"]
+    probe_stride = gen.sequence_stride(stream)
     count = stream["packets"]
+    if probe_stride * count > 65536:
+        return fail("%s impairment check needs unique 16-bit sequences" % name)
     step = stream["timestamp_step"]
-    start = stream["seq_start"]
+    origin = gen.sequence_origin(stream)
+    media_rows = [packet for packet in rows if not packet["p_bit"]] if probe_stride == 2 else rows
+
+    def expected_seq(index):
+        return (origin + probe_stride * index) & 0xFFFF
+
+    def expected_ts(index):
+        if "clock_drift" in spec:
+            ppm = spec["clock_drift"]["ppm"]
+            ts = (index * step * (1_000_000 + ppm) // 1_000_000) & 0xFFFFFFFF
+        else:
+            ts = (index * step) & 0xFFFFFFFF
+        if "timestamp_jump" in spec and index >= spec["timestamp_jump"]["at_index"]:
+            ts = (ts + spec["timestamp_jump"]["delta"]) & 0xFFFFFFFF
+        return ts
+
+    def expected_ssrc(index):
+        if "ssrc_change" in spec and index >= spec["ssrc_change"]["at_index"]:
+            return spec["ssrc_change"]["ssrc"]
+        return ssrc
+
+    seq_to_index = {expected_seq(index): index for index in range(count)}
     dropped = dropped_indexes(gen, stream)
+    dropped_set = set(dropped) if dropped is not None else set()
+    dup_set = set(spec["duplicate"]["indexes"]) if "duplicate" in spec else set()
+    delivered_indexes = []
+    for index in range(count):
+        if index in dropped_set:
+            continue
+        delivered_indexes.append(index)
+        if index in dup_set:
+            delivered_indexes.append(index)
+    want_seqs = [expected_seq(index) for index in delivered_indexes]
+    got_seqs = [packet["seq"] for packet in media_rows]
+
     if dropped is not None:
         if not dropped or len(dropped) >= count:
             return fail("%s loss dropped none or all of the packets" % name)
-        if "gilbert_elliott" in spec and not any(b == a + 1 for a, b in zip(dropped, dropped[1:])):
-            return fail("%s Gilbert-Elliott loss has no consecutive burst" % name)
-        missing = [index for index in range(count) if not any(packet["seq"] == (start + index) & 0xFFFF for packet in rows)]
+        if "gilbert_elliott" in spec:
+            loss = spec["gilbert_elliott"]
+            burst = gen.gilbert_elliott_indexes(
+                count, loss["seed"], loss["p_ppm"], loss["r_ppm"], loss["good_loss_ppm"], loss["bad_loss_ppm"],
+            )
+            if not any(b == a + 1 for a, b in zip(burst, burst[1:])):
+                return fail("%s Gilbert-Elliott loss has no consecutive burst" % name)
+        present = set(got_seqs)
+        missing = [index for index in range(count) if expected_seq(index) not in present]
         if missing != dropped:
             return fail("%s dropped indexes %s, want %s" % (name, missing, dropped))
-        for packet in rows:
-            index = (packet["seq"] - start) & 0xFFFF
-            if packet["timestamp"] != (index * step) & 0xFFFFFFFF:
+        for packet in media_rows:
+            index = seq_to_index.get(packet["seq"])
+            if index is None or packet["timestamp"] != expected_ts(index):
                 return fail("%s loss changed a media timestamp" % name)
     if "jitter" in spec:
-        if [packet["seq"] for packet in rows] != [(start + index) & 0xFFFF for index in range(count)]:
+        if "reorder" not in spec and got_seqs != want_seqs:
             return fail("%s jitter changed the sequence" % name)
-        deltas = [rows[index]["ts_us"] - rows[index - 1]["ts_us"] for index in range(1, len(rows))]
-        if any(delta <= 0 for delta in deltas) or len(set(deltas)) < 2:
+        all_deltas = [rows[index]["ts_us"] - rows[index - 1]["ts_us"] for index in range(1, len(rows))]
+        media_deltas = [media_rows[index]["ts_us"] - media_rows[index - 1]["ts_us"] for index in range(1, len(media_rows))]
+        bad_delta = any(delta < 0 for delta in all_deltas) if "duplicate" in spec else any(delta <= 0 for delta in all_deltas)
+        if bad_delta or len(set(media_deltas)) < 2:
             return fail("%s jitter did not move arrivals while keeping order" % name)
     if "reorder" in spec:
-        want = [(start + index) & 0xFFFF for index in range(count)]
-        got = [packet["seq"] for packet in rows]
-        backward = sum(1 for left, right in zip(got, got[1:]) if (right - left) & 0xFFFF >= 0x8000)
-        if sorted(got) != sorted(want) or got == want or backward < 3:
-            return fail("%s reorder is not a permutation with 3 backward steps" % name)
+        backward = sum(1 for left, right in zip(got_seqs, got_seqs[1:]) if (right - left) & 0xFFFF >= 0x8000)
+        min_backward = 3 if len(spec["reorder"]["pairs"]) >= 3 else 1
+        if sorted(got_seqs) != sorted(want_seqs) or got_seqs == want_seqs or backward < min_backward:
+            return fail("%s reorder is not a permutation with %d backward steps" % (name, min_backward))
     if "duplicate" in spec:
-        wanted = sorted((start + index) & 0xFFFF for index in spec["duplicate"]["indexes"])
-        found = sorted(seq for seq in {packet["seq"] for packet in rows} if sum(packet["seq"] == seq for packet in rows) > 1)
+        wanted = sorted(expected_seq(index) for index in spec["duplicate"]["indexes"])
+        found = sorted(seq for seq in set(got_seqs) if got_seqs.count(seq) > 1)
         if found != wanted:
             return fail("%s duplicated sequences %s, want %s" % (name, found, wanted))
     if "clock_drift" in spec:
-        ppm = spec["clock_drift"]["ppm"]
-        for index, packet in enumerate(rows):
-            want_ts = (index * step * (1_000_000 + ppm) // 1_000_000) & 0xFFFFFFFF
-            if packet["seq"] != (start + index) & 0xFFFF or packet["timestamp"] != want_ts:
+        if ("reorder" not in spec and got_seqs != want_seqs) or sorted(got_seqs) != sorted(want_seqs):
+            return fail("%s clock drift changed the sequence" % name)
+        for packet in media_rows:
+            index = seq_to_index.get(packet["seq"])
+            if index is None or packet["timestamp"] != expected_ts(index):
                 return fail("%s clock drift timestamp does not follow the ppm" % name)
     if "seq_wrap" in spec:
-        origin = (65536 - spec["seq_wrap"]["lead"]) & 0xFFFF
-        for index, packet in enumerate(rows):
-            if packet["seq"] != (origin + index) & 0xFFFF or packet["timestamp"] != (index * step) & 0xFFFFFFFF:
+        if ("reorder" not in spec and got_seqs != want_seqs) or sorted(got_seqs) != sorted(want_seqs):
+            return fail("%s sequence wrap did not start just below 65536" % name)
+        for packet in media_rows:
+            index = seq_to_index.get(packet["seq"])
+            if index is None or packet["timestamp"] != expected_ts(index):
                 return fail("%s sequence wrap did not start just below 65536" % name)
-        if not any(packet["seq"] == 65535 for packet in rows) or not any(packet["seq"] == 0 for packet in rows):
+        all_seqs = {packet["seq"] for packet in rows}
+        expected_all_seqs = set()
+        for index in delivered_indexes:
+            base = expected_seq(index)
+            expected_all_seqs.add(base)
+            if probe_stride == 2:
+                expected_all_seqs.add((base + 1) & 0xFFFF)
+        if not any(seq >= origin for seq in all_seqs) or not any(seq < origin for seq in all_seqs):
             return fail("%s sequence did not pass 65535" % name)
+        for boundary in (65535, 0):
+            if boundary in expected_all_seqs and boundary not in all_seqs:
+                return fail("%s sequence did not pass 65535" % name)
     if "timestamp_jump" in spec:
-        at = spec["timestamp_jump"]["at_index"]
-        delta = spec["timestamp_jump"]["delta"]
-        for index, packet in enumerate(rows):
-            extra = delta if index >= at else 0
-            if packet["seq"] != (start + index) & 0xFFFF or packet["timestamp"] != (index * step + extra) & 0xFFFFFFFF:
+        if ("reorder" not in spec and got_seqs != want_seqs) or sorted(got_seqs) != sorted(want_seqs):
+            return fail("%s timestamp jump changed the sequence" % name)
+        for packet in media_rows:
+            index = seq_to_index.get(packet["seq"])
+            if index is None or packet["timestamp"] != expected_ts(index):
                 return fail("%s timestamp jump is not one forward step" % name)
     if "ssrc_change" in spec:
         at = spec["ssrc_change"]["at_index"]
         new = spec["ssrc_change"]["ssrc"]
-        if [packet["ssrc"] for packet in rows[:at]] != [ssrc] * at:
-            return fail("%s SSRC change moved the first packets" % name)
-        if [packet["ssrc"] for packet in rows[at:]] != [new] * (count - at):
+        for packet in media_rows:
+            index = seq_to_index.get(packet["seq"])
+            if index is None or packet["ssrc"] != expected_ssrc(index):
+                return fail("%s SSRC change did not switch at packet %s" % (name, at))
+        seen_ssrcs = {packet["ssrc"] for packet in media_rows}
+        if ssrc not in seen_ssrcs or new not in seen_ssrcs:
             return fail("%s SSRC change did not switch at packet %s" % (name, at))
     return 0
 
@@ -1112,7 +1210,8 @@ def check_one_mitigation(name, primary, repair, media, sdp, gen):
     dropped = dropped_indexes(gen, primary)
     if not dropped:
         return fail("%s mitigation has no lost packets to repair" % name)
-    seqs = [(primary["seq_start"] + index) & 0xFFFF for index in dropped]
+    origin = gen.sequence_origin(primary)
+    seqs = [(origin + index) & 0xFFFF for index in dropped]
     rows = [packet for packet in media if packet["pt"] == repair["payload_type"]]
     if len(rows) != len(seqs):
         return fail("%s repair packet count is %s, want %s" % (name, len(rows), len(seqs)))
@@ -1540,6 +1639,265 @@ def check_expected_text(name, document, library, committed_text, committed_name,
     return 0, committed
 
 
+def check_stacked_transforms(gen, hygiene, tool, wasm_js):
+    """Stacked impairments and padding either compose cleanly or fail loudly."""
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))["scenarios"]
+
+    def load_base(name):
+        return json.loads((SCENARIOS / ("%s.json" % name)).read_text(encoding="utf-8"))
+
+    def run_stacked(label, scenario, extra_check=None):
+        name = scenario["name"]
+        entry = manifest[name]
+        pcap, sdp, expected = gen.build(scenario, entry, scenario["seed"])
+        expected_text = gen.dump_expected(expected)
+        parsed_expected = json.loads(expected_text)
+        if gen.dump_expected(parsed_expected) != expected_text:
+            return fail("%s stacked expected output is not in canonical six-decimal format" % label)
+        for row in parsed_expected["detect"]["candidates"]:
+            row["key"] = "udp|%s:%s|%s:%s|%s" % (
+                row["src_ip"], row["src_port"], row["dst_ip"], row["dst_port"], row["ssrc"],
+            )
+        media = iter_rtp(pcap, scenario_pts(scenario))
+        status = check_padding(name, scenario, media, sdp)
+        if status:
+            return fail("%s: padding check failed" % label)
+        status = check_impairments(name, scenario, media, sdp, gen)
+        if status:
+            return fail("%s: impairment check failed" % label)
+        if extra_check is not None:
+            status = extra_check(parsed_expected, media)
+            if status:
+                return status
+        with tempfile.TemporaryDirectory() as tmp:
+            capture = Path(tmp) / entry["path"]
+            capture.write_bytes(pcap)
+            problems = hygiene.check_pcap(capture)
+            if problems:
+                return fail("%s: %s" % (label, "\n".join(problems)))
+            native = run_json([tool, str(capture), "--json"])
+            status = compare_detect(label, "libpcap", native, parsed_expected)
+            if status:
+                return status
+            memory = run_json([tool, str(capture), "--memory", "--json"])
+            status = compare_detect(label, "memory", memory, parsed_expected)
+            if status:
+                return status
+            if wasm_js:
+                wasm = run_json(["node", str(ROOT / "tests" / "wasm_detect.js"), wasm_js, str(capture)])
+                status = compare_detect(label, "wasm", wasm, parsed_expected)
+                if status:
+                    return status
+        return 0
+
+    def expect_rejected(label, scenario, snippet):
+        entry = manifest[scenario["name"]]
+        try:
+            gen.build(scenario, entry, scenario["seed"])
+        except SystemExit as error:
+            message = str(error)
+            if snippet not in message:
+                return fail("%s rejected with %r, want %r" % (label, message, snippet))
+            return 0
+        return fail("%s was accepted instead of failing with %r" % (label, snippet))
+
+    # 1. probe + seq_wrap: preserves wrap through 65535 -> 0 without loss.
+    s_probe_wrap = load_base("impair_seq_wrap")
+    s_probe_wrap["streams"][0]["padding"] = {"kind": "probe", "bytes": 16}
+
+    def check_probe_wrap(exp, _media):
+        cand = exp["detect"]["candidates"][0]
+        if cand["seq_first"] != 65530 or cand["packets_lost_estimate"] != 0 or cand["sequence_gaps"] != 0:
+            return fail("probe+seq_wrap corrupted sequence metrics: %r" % (cand,))
+        return 0
+
+    status = run_stacked("probe+seq_wrap", s_probe_wrap, check_probe_wrap)
+    if status:
+        return status
+
+    # 2. probe + seq_wrap + random_loss + clock_drift + timestamp_jump + jitter.
+    s_probe_stack = load_base("impair_random_loss")
+    s_probe_stack["streams"][0]["impairment"].update({
+        "seq_wrap": {"lead": 6},
+        "clock_drift": {"ppm": 5000},
+        "timestamp_jump": {"at_index": 12, "delta": 9600},
+        "jitter": {"seed": 2, "spread_us": 4000},
+    })
+    s_probe_stack["streams"][0]["padding"] = {"kind": "probe", "bytes": 16}
+
+    def check_probe_stack(exp, _media):
+        cand = exp["detect"]["candidates"][0]
+        dropped = dropped_indexes(gen, s_probe_stack["streams"][0])
+        if cand["seq_first"] != 65530 or cand["packets_lost_estimate"] != 2 * len(dropped):
+            return fail("probe+multi-impairment lost=%s want %s" % (cand["packets_lost_estimate"], 2 * len(dropped)))
+        return 0
+
+    status = run_stacked("probe+multi-impairment", s_probe_stack, check_probe_stack)
+    if status:
+        return status
+
+    # 3. probe + reorder + ssrc_change.
+    s_probe_reorder = load_base("impair_reorder")
+    s_probe_reorder["streams"][0]["impairment"]["ssrc_change"] = {"at_index": 12, "ssrc": 285278216}
+    s_probe_reorder["streams"][0]["padding"] = {"kind": "probe", "bytes": 16}
+
+    def check_probe_reorder(exp, _media):
+        if len(exp["detect"]["candidates"]) != 2:
+            return fail("probe+reorder+ssrc_change candidate count is %s, want 2" % len(exp["detect"]["candidates"]))
+        return 0
+
+    status = run_stacked("probe+reorder+ssrc_change", s_probe_reorder, check_probe_reorder)
+    if status:
+        return status
+
+    # 4. probe + drop: holes survive padding instead of silently renumbering.
+    s_probe_drop = load_base("pad_probe")
+    s_probe_drop["streams"][0]["drop"] = [2, 5]
+
+    def check_probe_drop(exp, _media):
+        cand = exp["detect"]["candidates"][0]
+        if cand["packet_count"] != 12 or cand["packets_lost_estimate"] != 4 or cand["sequence_gaps"] != 2:
+            return fail("probe+drop corrupted loss metrics: %r" % (cand,))
+        return 0
+
+    status = run_stacked("probe+drop", s_probe_drop, check_probe_drop)
+    if status:
+        return status
+
+    # 5. trailer + seq_wrap + gilbert_elliott + random_loss + RTX mitigation.
+    s_trailer_rtx = load_base("impair_burst_rtx")
+    s_trailer_rtx["streams"][0]["impairment"]["seq_wrap"] = {"lead": 6}
+    s_trailer_rtx["streams"][0]["impairment"]["random_loss"] = {"seed": 2, "probability_ppm": 100000}
+    s_trailer_rtx["streams"][0]["padding"] = {"kind": "trailer", "bytes": 8}
+    status = run_stacked("trailer+seq_wrap+union_loss+rtx", s_trailer_rtx)
+    if status:
+        return status
+
+    # 6. malformed + seq_wrap + duplicate + jitter.
+    s_malformed_dup = load_base("impair_duplicate")
+    s_malformed_dup["streams"][0]["impairment"]["seq_wrap"] = {"lead": 6}
+    s_malformed_dup["streams"][0]["impairment"]["jitter"] = {"seed": 3, "spread_us": 4000}
+    s_malformed_dup["streams"][0]["padding"] = {"kind": "malformed", "oversize": 200}
+
+    def check_malformed_dup(exp, media):
+        cand = exp["detect"]["candidates"][0]
+        if "padding_malformed" not in cand["flags"]:
+            return fail("malformed+dup missing padding_malformed flag")
+        by_seq = {}
+        for pkt in media:
+            by_seq.setdefault(pkt["seq"], []).append(pkt["payload"])
+        for seq, bodies in by_seq.items():
+            if len(bodies) > 1 and len(set(bodies)) != 1:
+                return fail("malformed+dup gave duplicate seq %s mismatched payloads" % seq)
+        return 0
+
+    status = run_stacked("malformed+seq_wrap+dup+jitter", s_malformed_dup, check_malformed_dup)
+    if status:
+        return status
+
+    # 7. only padding + seq_wrap + random_loss on RTX probes.
+    s_only_wrap = load_base("pad_rtx_probe")
+    s_only_wrap["streams"][1]["impairment"] = {
+        "seq_wrap": {"lead": 4},
+        "random_loss": {"seed": 2, "probability_ppm": 250000},
+    }
+    status = run_stacked("only+seq_wrap+random_loss", s_only_wrap)
+    if status:
+        return status
+
+    # Rejected unsupported or self-contradictory combinations.
+    bad_probe_dup = load_base("impair_duplicate")
+    bad_probe_dup["streams"][0]["padding"] = {"kind": "probe", "bytes": 16}
+    status = expect_rejected(
+        "reject probe+duplicate", bad_probe_dup, "probe padding cannot stack with duplicate impairment",
+    )
+    if status:
+        return status
+
+    bad_probe_jitter = load_base("impair_jitter")
+    bad_probe_jitter["streams"][0]["impairment"]["jitter"]["spread_us"] = 9800
+    bad_probe_jitter["streams"][0]["padding"] = {"kind": "probe", "bytes": 16}
+    status = expect_rejected(
+        "reject probe+wide-jitter", bad_probe_jitter, "probe padding needs jitter.spread_us below (ptime_us - 500) / 2",
+    )
+    if status:
+        return status
+
+    bad_dup_jitter = load_base("impair_duplicate")
+    bad_dup_jitter["streams"][0]["impairment"]["jitter"] = {"seed": 1, "spread_us": 9800}
+    status = expect_rejected(
+        "reject duplicate+wide-jitter", bad_dup_jitter, "duplicate and jitter need jitter.spread_us below (ptime_us - 500) / 2",
+    )
+    if status:
+        return status
+
+    bad_mitigation_probe = load_base("impair_burst_rtx")
+    bad_mitigation_probe["streams"][0]["padding"] = {"kind": "probe", "bytes": 16}
+    status = expect_rejected(
+        "reject mitigation+probe", bad_mitigation_probe, "mitigation cannot repair a primary stream with probe padding",
+    )
+    if status:
+        return status
+
+    bad_mitigation_only = load_base("impair_burst_rtx")
+    bad_mitigation_only["streams"][0]["padding"] = {"kind": "only", "bytes": 16}
+    status = expect_rejected(
+        "reject mitigation+only", bad_mitigation_only, "mitigation cannot repair a primary stream with only padding",
+    )
+    if status:
+        return status
+
+    bad_mitigation_ssrc = load_base("impair_burst_rtx")
+    bad_mitigation_ssrc["streams"][0]["impairment"]["ssrc_change"] = {"at_index": 12, "ssrc": 285278216}
+    status = expect_rejected(
+        "reject mitigation+ssrc_change", bad_mitigation_ssrc, "mitigation cannot repair a primary stream with ssrc_change",
+    )
+    if status:
+        return status
+
+    bad_malformed_parity = load_base("pad_malformed")
+    bad_malformed_parity["streams"][0]["packets"] = 4
+    bad_malformed_parity["streams"][0]["drop"] = [1, 3]
+    status = expect_rejected(
+        "reject malformed-only-zeros", bad_malformed_parity, "malformed padding needs both zero and oversized packets after loss",
+    )
+    if status:
+        return status
+
+    drop_only_first = {
+        "seed": 1, "p_ppm": 1_000_000, "r_ppm": 0, "good_loss_ppm": 1_000_000, "bad_loss_ppm": 0,
+    }
+    bad_wrap_erased = load_base("impair_seq_wrap")
+    bad_wrap_erased["streams"][0]["impairment"]["seq_wrap"]["lead"] = 1
+    bad_wrap_erased["streams"][0]["impairment"]["gilbert_elliott"] = dict(drop_only_first)
+    status = expect_rejected(
+        "reject seq_wrap-erased-by-loss", bad_wrap_erased, "impairment dropped every packet on one side of seq_wrap",
+    )
+    if status:
+        return status
+
+    bad_probe_wrap_erased = load_base("impair_seq_wrap")
+    bad_probe_wrap_erased["streams"][0]["impairment"]["seq_wrap"]["lead"] = 2
+    bad_probe_wrap_erased["streams"][0]["impairment"]["gilbert_elliott"] = dict(drop_only_first)
+    bad_probe_wrap_erased["streams"][0]["padding"] = {"kind": "probe", "bytes": 16}
+    status = expect_rejected(
+        "reject probe+seq_wrap-erased-by-loss", bad_probe_wrap_erased, "impairment dropped every packet on one side of seq_wrap",
+    )
+    if status:
+        return status
+
+    bad_ssrc_erased = load_base("impair_ssrc_change")
+    bad_ssrc_erased["streams"][0]["impairment"]["ssrc_change"]["at_index"] = 1
+    bad_ssrc_erased["streams"][0]["impairment"]["gilbert_elliott"] = dict(drop_only_first)
+    status = expect_rejected(
+        "reject ssrc_change-erased-by-loss", bad_ssrc_erased, "impairment dropped every packet on one side of ssrc_change",
+    )
+    if status:
+        return status
+
+    return 0
+
+
 def check_update_format():
     """generate_scenario.py --update keeps process metrics in canonical six-decimal format."""
     scenario_src = SCENARIOS / "pcmu_clean.json"
@@ -1764,6 +2122,9 @@ def main() -> int:
         if status:
             return status
     status = check_update_format()
+    if status:
+        return status
+    status = check_stacked_transforms(gen, hygiene, tool, wasm_js)
     if status:
         return status
     process = Path(tool).with_name("rtp_process")

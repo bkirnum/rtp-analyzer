@@ -78,7 +78,10 @@ after each media packet on the same sequence. "only" turns every packet
 into a padding-only probe (the RTX bandwidth probes). "trailer" appends
 a valid padding count to each media payload. "malformed" alternates a
 zero count and a count larger than the payload. Padding runs after an
-impairment, so the two can stack later.
+impairment and preserves sequence wrap and holes from loss or drop.
+Unsupported stacks (such as probe with duplicate, mitigation repairing a
+probe/only or SSRC-changing primary, or jitter wide enough to cross the
+500 us probe/duplicate offset) are rejected.
 
 The expected file's "detect" object is the rtp_detect --json metrics for
 this capture: file counts and one candidate per stream. Floats are written
@@ -609,6 +612,11 @@ def check_impairment(value, label, packets, ptime_us):
             "seed": require_int(item.get("seed"), label + " jitter.seed", 1),
             "spread_us": spread,
         }
+    if "duplicate" in spec:
+        if ptime_us <= 500:
+            die("%s duplicate impairment needs ptime_us greater than 500" % label)
+        if "jitter" in spec and spec["jitter"]["spread_us"] * 2 >= ptime_us - 500:
+            die("%s duplicate and jitter need jitter.spread_us below (ptime_us - 500) / 2" % label)
     return spec
 
 
@@ -874,6 +882,15 @@ def check_stream(stream, index, sdp):
         if segmented or framed or from_mitigation:
             die("%s padding is an even packet run" % label)
         padding = check_padding(stream["padding"], label + " padding", payload_bytes)
+        if padding["kind"] == "probe":
+            if ptime_us <= 500:
+                die("%s probe padding needs ptime_us greater than 500" % label)
+            if impairment and "duplicate" in impairment:
+                die("%s probe padding cannot stack with duplicate impairment" % label)
+            if impairment and "jitter" in impairment and impairment["jitter"]["spread_us"] * 2 >= ptime_us - 500:
+                die("%s probe padding needs jitter.spread_us below (ptime_us - 500) / 2" % label)
+        if padding["kind"] == "malformed" and packets < 2:
+            die("%s malformed padding needs at least two packets" % label)
     if payload in PACKAGING_PAYLOADS and (segmented or framed):
         die("%s %s uses an even packet run" % (label, payload))
     if not sdp:
@@ -980,6 +997,20 @@ def gilbert_elliott_indexes(count, seed, p_ppm, r_ppm, good_loss_ppm, bad_loss_p
     return dropped
 
 
+def sequence_origin(stream):
+    """First sequence number on the wire, honoring seq_wrap when present."""
+    spec = stream.get("impairment") or {}
+    if "seq_wrap" in spec:
+        return (65536 - spec["seq_wrap"]["lead"]) & 0xFFFF
+    return stream["seq_start"]
+
+
+def sequence_stride(stream):
+    """Wire sequence step per media packet: 2 with interleaved probes, else 1."""
+    padding = stream.get("padding") or {}
+    return 2 if padding.get("kind") == "probe" else 1
+
+
 def apply_impairments(stream, items):
     """Header transforms, then a snapshot, then delivery transforms.
 
@@ -999,7 +1030,7 @@ def apply_impairments(stream, items):
             if item["index"] >= jump["at_index"]:
                 item["timestamp"] = (item["timestamp"] + jump["delta"]) & 0xFFFFFFFF
     if "seq_wrap" in spec:
-        start = (65536 - spec["seq_wrap"]["lead"]) & 0xFFFF
+        start = sequence_origin(stream)
         for item in items:
             item["seq"] = (start + item["index"]) & 0xFFFF
     if "ssrc_change" in spec:
@@ -1023,6 +1054,21 @@ def apply_impairments(stream, items):
         items = [item for item in items if item["index"] not in dropped]
     if not items:
         die("%s impairment left no packets" % stream["key"])
+    if "seq_wrap" in spec:
+        origin = sequence_origin(stream)
+        stride = sequence_stride(stream)
+        wire_seqs = []
+        for item in items:
+            base = (origin + stride * item["index"]) & 0xFFFF
+            wire_seqs.append(base)
+            if stride == 2:
+                wire_seqs.append((base + 1) & 0xFFFF)
+        if not any(seq >= origin for seq in wire_seqs) or not any(seq < origin for seq in wire_seqs):
+            die("%s impairment dropped every packet on one side of seq_wrap" % stream["key"])
+    if "ssrc_change" in spec:
+        surviving_ssrcs = {item.get("ssrc", stream["endpoint"]["ssrc"]) for item in items}
+        if len(surviving_ssrcs) < 2:
+            die("%s impairment dropped every packet on one side of ssrc_change" % stream["key"])
     if "duplicate" in spec:
         present = {item["index"] for item in items}
         extra = spec["duplicate"]["indexes"]
@@ -1054,21 +1100,20 @@ def apply_impairments(stream, items):
 
 
 def apply_padding(stream, items):
-    """P-bit packets after the media schedule. Sequence numbers stay contiguous."""
+    """P-bit packets after the media schedule, preserving sequence origin and holes."""
     spec = stream["padding"]
     kind = spec["kind"]
     count = spec["bytes"]
     if kind == "probe":
-        seq = stream["seq_start"]
+        origin = sequence_origin(stream)
         out = []
         for item in items:
+            base = (origin + 2 * item["index"]) & 0xFFFF
             media = dict(item)
-            media["seq"] = seq & 0xFFFF
-            seq += 1
+            media["seq"] = base
             out.append(media)
             probe = dict(item)
-            probe["seq"] = seq & 0xFFFF
-            seq += 1
+            probe["seq"] = (base + 1) & 0xFFFF
             probe["ts_offset"] = item["ts_offset"] + 500
             probe["payload"] = bytes(count - 1) + bytes((count,))
             probe["padding_form"] = "probe"
@@ -1076,7 +1121,7 @@ def apply_padding(stream, items):
             out.append(probe)
         return out
     out = []
-    for index, item in enumerate(items):
+    for item in items:
         packet = dict(item)
         if kind == "only":
             packet["payload"] = bytes(count - 1) + bytes((count,))
@@ -1085,12 +1130,17 @@ def apply_padding(stream, items):
             packet["payload"] = bytes(item["payload"]) + bytes(count - 1) + bytes((count,))
             packet["padding_form"] = "trailer"
         elif kind == "malformed":
-            extra = 0 if index % 2 == 0 else spec["oversize"]
+            extra = 0 if item["index"] % 2 == 0 else spec["oversize"]
             packet["payload"] = bytes(item["payload"]) + bytes((extra,))
             packet["padding_form"] = "malformed"
         else:
             die("%s padding kind is not implemented" % stream["key"])
         out.append(packet)
+    if kind == "malformed":
+        has_zero = any(packet["payload"][-1] == 0 for packet in out)
+        has_over = any(packet["payload"][-1] > len(packet["payload"]) for packet in out)
+        if not has_zero or not has_over:
+            die("%s malformed padding needs both zero and oversized packets after loss" % stream["key"])
     return out
 
 
@@ -1896,6 +1946,13 @@ def build(scenario, entry, seed):
             die("%s cannot repair another mitigation stream" % stream["key"])
         if not primary["impairment"]:
             die("%s mitigation needs an impaired primary" % stream["key"])
+        if primary["padding"] and primary["padding"]["kind"] in ("probe", "only"):
+            die(
+                "%s mitigation cannot repair a primary stream with %s padding"
+                % (stream["key"], primary["padding"]["kind"])
+            )
+        if "ssrc_change" in primary["impairment"]:
+            die("%s mitigation cannot repair a primary stream with ssrc_change" % stream["key"])
         primary_sent = sent_by_stream[streams.index(primary)]
         sent = mitigation_items(primary, repair_source[primary["key"]], primary_sent, stream)
         for item in sent:
