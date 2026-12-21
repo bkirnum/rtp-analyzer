@@ -16,7 +16,9 @@ With rtp_detect.js, the WebAssembly detect build has to report the same detect m
 """
 
 import ast
+import contextlib
 import importlib.util
+import io
 import json
 import struct
 import subprocess
@@ -911,24 +913,29 @@ def extension_ids(block):
     if len(body) != words * 4:
         return None
     found = []
+    pad_bytes = 0
     if magic == 0xBEDE:
         offset = 0
         while offset < len(body):
             if body[offset] == 0:
+                pad_bytes += 1
                 offset += 1
                 continue
             eid = body[offset] >> 4
+            if eid == 15:
+                break
             length = (body[offset] & 0x0F) + 1
             offset += 1
             if offset + length > len(body):
                 return None
             found.append((eid, body[offset:offset + length]))
             offset += length
-        return "one-byte", found
-    if magic == 0x1000:
+        return "one-byte", found, pad_bytes
+    if (magic & 0xFFF0) == 0x1000:
         offset = 0
         while offset < len(body):
             if body[offset] == 0:
+                pad_bytes += 1
                 offset += 1
                 continue
             if offset + 2 > len(body):
@@ -940,7 +947,7 @@ def extension_ids(block):
                 return None
             found.append((eid, body[offset:offset + length]))
             offset += length
-        return "two-byte", found
+        return "two-byte", found, pad_bytes
     return None
 
 
@@ -984,6 +991,101 @@ def is_probe_packet(packet):
     return bool(packet["p_bit"] and body and body[-1] == len(body))
 
 
+def parse_sdp_media_sections(sdp):
+    """Split an SDP blob into its m= media sections and their a= attributes."""
+    text = sdp.decode("ascii", errors="replace")
+    sections = []
+    current = None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("m="):
+            parts = line[2:].split()
+            if len(parts) < 4:
+                continue
+            try:
+                port = int(parts[1])
+            except ValueError:
+                continue
+            current = {
+                "media": parts[0],
+                "port": port,
+                "proto": parts[2],
+                "formats": parts[3:],
+                "attrs": [],
+            }
+            sections.append(current)
+        elif current is not None and line.startswith("a="):
+            current["attrs"].append(line[2:])
+    return sections
+
+
+def sdp_section_for_stream(sections, item):
+    stream = item["stream"]
+    pt = str(stream["payload_type"])
+    for section in sections:
+        if (
+            section["media"] == stream["media"]
+            and section["port"] == item["dst_port"]
+            and pt in section["formats"]
+        ):
+            return section
+    return None
+
+
+def check_rtx_sdp(name, sdp, rtx_item, primary_item):
+    """Verify rtpmap, apt=, and a=ssrc-group:FID belong to this RTX stream's m= section."""
+    rtx_stream = rtx_item["stream"]
+    primary_stream = primary_item["stream"]
+    rtx_pt = rtx_stream["payload_type"]
+    primary_pt = primary_stream["payload_type"]
+    sections = parse_sdp_media_sections(sdp)
+    section = sdp_section_for_stream(sections, rtx_item)
+    if section is None:
+        return fail(
+            "%s SDP is missing m=%s %d section for RTX payload type %d"
+            % (name, rtx_stream["media"], rtx_item["dst_port"], rtx_pt)
+        )
+    if str(primary_pt) not in section["formats"]:
+        return fail(
+            "%s RTX m-section does not offer associated primary payload type %d"
+            % (name, primary_pt)
+        )
+    rtpmap_prefix = "rtpmap:%d " % rtx_pt
+    has_rtpmap = any(
+        attr.startswith(rtpmap_prefix)
+        and attr[len(rtpmap_prefix):].lower().startswith("rtx/")
+        for attr in section["attrs"]
+    )
+    if not has_rtpmap:
+        return fail("%s RTX m-section is missing a=rtpmap:%d rtx/..." % (name, rtx_pt))
+    fmtp_prefix = "fmtp:%d " % rtx_pt
+    want_apt = "apt=%d" % primary_pt
+    has_apt = False
+    for attr in section["attrs"]:
+        if not attr.startswith(fmtp_prefix):
+            continue
+        params = attr[len(fmtp_prefix):]
+        tokens = [tok.strip() for part in params.split(";") for tok in part.split()]
+        if want_apt in tokens:
+            has_apt = True
+            break
+    if not has_apt:
+        return fail("%s RTX m-section is missing a=fmtp:%d %s" % (name, rtx_pt, want_apt))
+    want_fid = ["FID", str(primary_item["ssrc"]), str(rtx_item["ssrc"])]
+    has_fid = any(
+        attr.startswith("ssrc-group:") and attr[len("ssrc-group:"):].split() == want_fid
+        for attr in section["attrs"]
+    )
+    if not has_fid:
+        return fail(
+            "%s RTX m-section is missing a=ssrc-group:FID %d %d"
+            % (name, primary_item["ssrc"], rtx_item["ssrc"])
+        )
+    return 0
+
+
 def check_padding(name, scenario, media, sdp):
     """The P bit, the count byte, and sequence invariants with any stacked impairment."""
     padded = [stream for stream in scenario["streams"] if stream.get("padding")]
@@ -997,44 +1099,84 @@ def check_padding(name, scenario, media, sdp):
         rows = [packet for packet in media if packet["ssrc"] in ssrcs]
         if not rows:
             return fail("%s padding stream has no packets" % name)
-        seqs = [packet["seq"] for packet in rows]
-        seq_altered = bool(stream.get("drop")) or any(
-            key in impairment for key in ("random_loss", "gilbert_elliott", "duplicate", "reorder")
+        origin = (
+            (65536 - impairment["seq_wrap"]["lead"]) & 0xFFFF
+            if "seq_wrap" in impairment
+            else stream["seq_start"]
         )
-        if not seq_altered and any((right - left) & 0xFFFF != 1 for left, right in zip(seqs, seqs[1:])):
-            return fail("%s padding broke the sequence" % name)
         kind = spec["kind"]
+        stride = 2 if kind == "probe" else 1
+        expected_count = stream["packets"] * stride
+        seqs = [packet["seq"] for packet in rows]
+        has_loss_or_dup = bool(stream.get("drop")) or any(
+            key in impairment for key in ("random_loss", "gilbert_elliott", "duplicate")
+        )
+        if not has_loss_or_dup:
+            expected_seqs = [(origin + index) & 0xFFFF for index in range(expected_count)]
+            if "reorder" in impairment:
+                if sorted(seqs) != sorted(expected_seqs):
+                    return fail("%s padding broke the sequence set" % name)
+            elif seqs != expected_seqs:
+                return fail("%s padding broke the sequence" % name)
         if kind == "probe":
-            if len(rows) % 2 != 0:
+            media_rows = [packet for packet in rows if not packet["p_bit"]]
+            probe_rows = [packet for packet in rows if packet["p_bit"]]
+            if not media_rows or len(media_rows) != len(probe_rows):
                 return fail("%s does not insert one padding-only probe per media packet" % name)
-            for media_pkt, probe_pkt in zip(rows[0::2], rows[1::2]):
-                if media_pkt["p_bit"] or not is_probe_packet(probe_pkt):
+            probe_by_seq = {}
+            for probe_pkt in probe_rows:
+                if not is_probe_packet(probe_pkt):
                     return fail("%s does not insert one padding-only probe per media packet" % name)
-                if ((probe_pkt["seq"] - media_pkt["seq"]) & 0xFFFF) != 1:
+                if probe_pkt["seq"] in probe_by_seq:
+                    return fail("%s has duplicate probe sequence %s" % (name, probe_pkt["seq"]))
+                probe_by_seq[probe_pkt["seq"]] = probe_pkt
+            seen_media_seqs = set()
+            for media_pkt in media_rows:
+                if media_pkt["seq"] in seen_media_seqs:
+                    return fail("%s has duplicate media sequence %s" % (name, media_pkt["seq"]))
+                seen_media_seqs.add(media_pkt["seq"])
+                probe_pkt = probe_by_seq.get((media_pkt["seq"] + 1) & 0xFFFF)
+                if probe_pkt is None:
                     return fail("%s probe sequence does not follow its media packet" % name)
                 if probe_pkt["timestamp"] != media_pkt["timestamp"] or probe_pkt["ssrc"] != media_pkt["ssrc"]:
                     return fail("%s probe does not share timestamp and SSRC with its media packet" % name)
         elif kind == "only":
             if any(not is_probe_packet(packet) for packet in rows):
                 return fail("%s probe packet is not padding-only" % name)
-            if b"apt=" not in sdp or b"a=ssrc-group:FID " not in sdp:
-                return fail("%s RTX probes are missing apt or FID" % name)
+            associate = stream.get("associate")
+            if not associate or associate not in bound:
+                return fail("%s RTX probe stream is missing associated primary stream" % name)
+            status = check_rtx_sdp(name, sdp, bound[stream["key"]], bound[associate])
+            if status:
+                return status
         elif kind == "trailer":
             count = spec["bytes"]
             for packet in rows:
                 body = packet["payload"]
-                if not packet["p_bit"] or body[-1] != count or count >= len(body):
+                if not packet["p_bit"] or not body or body[-1] != count or count >= len(body):
                     return fail("%s trailer padding count is not inside the payload" % name)
         elif kind == "malformed":
-            zeros = [packet for packet in rows if packet["p_bit"] and packet["payload"][-1] == 0]
-            oversized = [packet for packet in rows if packet["p_bit"] and packet["payload"][-1] > len(packet["payload"])]
-            if not zeros or not oversized:
+            saw_zero = False
+            saw_oversized = False
+            for packet in rows:
+                body = packet["payload"]
+                if not packet["p_bit"] or not body:
+                    return fail("%s malformed padding packet is missing P bit or payload" % name)
+                pad_count = body[-1]
+                if pad_count == 0:
+                    saw_zero = True
+                elif pad_count > len(body):
+                    saw_oversized = True
+                else:
+                    return fail(
+                        "%s malformed scenario contains a valid padded packet (seq %s, count %s, len %s)"
+                        % (name, packet["seq"], pad_count, len(body))
+                    )
+            if not saw_zero or not saw_oversized:
                 return fail("%s is missing a zero padding count or an oversized count" % name)
         else:
             return fail("%s padding kind is not checked" % name)
         if stream.get("drop"):
-            origin = stream["seq_start"]
-            stride = 2 if kind == "probe" else 1
             media_rows = [packet for packet in rows if not packet["p_bit"]] if kind == "probe" else rows
             present = {packet["seq"] for packet in media_rows}
             missing = [
@@ -1081,7 +1223,7 @@ def check_impairments(name, scenario, media, sdp, gen):
         if not repair.get("from_mitigation"):
             continue
         primary = next(stream for stream in scenario["streams"] if stream["key"] == repair["associate"])
-        status = check_one_mitigation(name, primary, repair, media, sdp, gen)
+        status = check_one_mitigation(name, primary, repair, media, sdp, gen, bound=bound)
         if status:
             return status
     return 0
@@ -1116,8 +1258,18 @@ def check_one_impairment(name, stream, rows, ssrc, gen):
         return ssrc
 
     seq_to_index = {expected_seq(index): index for index in range(count)}
-    dropped = dropped_indexes(gen, stream)
-    dropped_set = set(dropped) if dropped is not None else set()
+    burst = None
+    dropped_set = set()
+    if "random_loss" in spec:
+        loss = spec["random_loss"]
+        dropped_set.update(gen.random_loss_indexes(count, loss["seed"], loss["probability_ppm"]))
+    if "gilbert_elliott" in spec:
+        loss = spec["gilbert_elliott"]
+        burst = gen.gilbert_elliott_indexes(
+            count, loss["seed"], loss["p_ppm"], loss["r_ppm"], loss["good_loss_ppm"], loss["bad_loss_ppm"],
+        )
+        dropped_set.update(burst)
+    dropped = sorted(dropped_set) if ("random_loss" in spec or "gilbert_elliott" in spec) else None
     dup_set = set(spec["duplicate"]["indexes"]) if "duplicate" in spec else set()
     delivered_indexes = []
     for index in range(count):
@@ -1132,11 +1284,7 @@ def check_one_impairment(name, stream, rows, ssrc, gen):
     if dropped is not None:
         if not dropped or len(dropped) >= count:
             return fail("%s loss dropped none or all of the packets" % name)
-        if "gilbert_elliott" in spec:
-            loss = spec["gilbert_elliott"]
-            burst = gen.gilbert_elliott_indexes(
-                count, loss["seed"], loss["p_ppm"], loss["r_ppm"], loss["good_loss_ppm"], loss["bad_loss_ppm"],
-            )
+        if burst is not None:
             if not any(b == a + 1 for a, b in zip(burst, burst[1:])):
                 return fail("%s Gilbert-Elliott loss has no consecutive burst" % name)
         present = set(got_seqs)
@@ -1211,7 +1359,7 @@ def check_one_impairment(name, stream, rows, ssrc, gen):
     return 0
 
 
-def check_one_mitigation(name, primary, repair, media, sdp, gen):
+def check_one_mitigation(name, primary, repair, media, sdp, gen, bound=None):
     dropped = dropped_indexes(gen, primary)
     if not dropped:
         return fail("%s mitigation has no lost packets to repair" % name)
@@ -1223,8 +1371,16 @@ def check_one_mitigation(name, primary, repair, media, sdp, gen):
     kind = repair.get("payload")
     if kind == "rtx":
         osn = [struct.unpack_from(">H", packet["payload"], 0)[0] for packet in rows]
-        if osn != seqs or b"apt=" not in sdp or b"a=ssrc-group:FID " not in sdp:
+        if osn != seqs:
             return fail("%s RTX does not retransmit the lost sequences" % name)
+        if bound is None:
+            bound = {
+                item["stream"]["key"]: item
+                for item in manifest_streams(name, {"streams": [primary, repair]})
+            }
+        status = check_rtx_sdp(name, sdp, bound[repair["key"]], bound[primary["key"]])
+        if status:
+            return status
     elif kind == "red":
         pt = primary["payload_type"]
         if any((packet["payload"][0] & 0x80) == 0 or (packet["payload"][0] & 0x7F) != pt for packet in rows):
@@ -1251,8 +1407,11 @@ def check_one_mitigation(name, primary, repair, media, sdp, gen):
     return 0
 
 
-def check_packaging(name, scenario, media, sdp, pcap):
+def check_packaging(name, scenario, media, sdp, pcap, gen):
     streams = scenario["streams"]
+    bound_items = manifest_streams(name, scenario)
+    bound_by_ssrc = {item["ssrc"]: item["stream"] for item in bound_items}
+    bound_by_key = {item["stream"]["key"]: item for item in bound_items}
     mids = [stream["mid"] for stream in streams if stream.get("mid")]
     if len(mids) > 1:
         if b"a=group:BUNDLE " + " ".join(mids).encode("ascii") not in sdp:
@@ -1266,23 +1425,26 @@ def check_packaging(name, scenario, media, sdp, pcap):
         if len({packet["ssrc"] for packet in media}) < 2:
             return fail("%s BUNDLE capture has one SSRC" % name)
     if any(stream.get("extension") for stream in streams):
-        extmap = (
-            (1, "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time"),
-            (2, "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"),
-            (3, "urn:ietf:params:rtp-hdrext:sdes:mid"),
-            (4, "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id"),
-        )
-        for ext_id, uri in extmap:
-            if ("a=extmap:%d %s" % (ext_id, uri)).encode("ascii") not in sdp:
-                return fail("%s SDP is missing extmap %d" % (name, ext_id))
+        sections = parse_sdp_media_sections(sdp)
+        for item in bound_items:
+            if not item["stream"].get("extension"):
+                continue
+            section = sdp_section_for_stream(sections, item)
+            if section is None:
+                return fail(
+                    "%s SDP is missing m=%s %d section for extension stream %s"
+                    % (name, item["stream"]["media"], item["dst_port"], item["stream"]["key"])
+                )
+            for ext_id, uri in gen.EXTMAP:
+                if ("extmap:%d %s" % (ext_id, uri)) not in section["attrs"]:
+                    return fail("%s SDP is missing extmap %d" % (name, ext_id))
         declared = {stream.get("extension") for stream in streams if stream.get("extension")}
         by_ssrc = {}
         for packet in media:
             by_ssrc.setdefault(packet["ssrc"], []).append(packet)
-        bound = {item["ssrc"]: item["stream"] for item in manifest_streams(name, scenario)}
         saw = set()
         for ssrc, rows in by_ssrc.items():
-            stream = bound[ssrc]
+            stream = bound_by_ssrc[ssrc]
             if not stream.get("extension"):
                 continue
             previous_twcc = 0
@@ -1290,7 +1452,7 @@ def check_packaging(name, scenario, media, sdp, pcap):
                 parsed = extension_ids(packet.get("extension", b""))
                 if parsed is None:
                     return fail("%s RTP packet is missing a header extension" % name)
-                profile, elements = parsed
+                profile, elements, pad_bytes = parsed
                 saw.add(profile)
                 if profile != stream["extension"]:
                     return fail("%s extension profile does not match the stream" % name)
@@ -1308,13 +1470,10 @@ def check_packaging(name, scenario, media, sdp, pcap):
                     return fail("%s mid extension does not match the SDP mid" % name)
                 if stream.get("rid"):
                     rid = stream["rid"].encode("ascii")
-                    if (4, rid) not in elements or len(rid) != len(elements[3][1] if len(elements) > 3 else b""):
-                        return fail("%s rid extension length does not match" % name)
-                if profile == "two-byte":
-                    used = sum(2 + len(data) for _eid, data in elements)
-                    body = packet["extension"][4:]
-                    if used >= len(body) or body[used] != 0:
-                        return fail("%s two-byte extension has no padding byte" % name)
+                    if (4, rid) not in elements:
+                        return fail("%s rid extension does not match" % name)
+                if profile == "two-byte" and pad_bytes < 1:
+                    return fail("%s two-byte extension has no padding byte" % name)
         if declared - saw:
             return fail("%s is missing a header-extension profile" % name)
     if any(stream.get("rtcp_mux") for stream in streams):
@@ -1331,13 +1490,14 @@ def check_packaging(name, scenario, media, sdp, pcap):
                 return fail("%s RTCP is not on the RTP ports" % name)
     by_payload = {stream.get("payload", "opaque"): stream for stream in streams}
     if "rtx" in by_payload and "red" in by_payload and "flexfec" in by_payload:
-        if b" rtx/" not in sdp or b" red/" not in sdp or b"flexfec-03/" not in sdp:
-            return fail("%s SDP does not name RTX, RED, and FlexFEC" % name)
-        if b"a=ssrc-group:FID " not in sdp or b"a=ssrc-group:FEC-FR " not in sdp:
-            return fail("%s SDP does not associate RTX and FlexFEC with the primary" % name)
-        if b"apt=" not in sdp or b"repair-window=" not in sdp:
-            return fail("%s SDP is missing apt or repair-window" % name)
         primary = next(stream for stream in streams if stream.get("payload") == "opus")
+        status = check_rtx_sdp(name, sdp, bound_by_key[by_payload["rtx"]["key"]], bound_by_key[primary["key"]])
+        if status:
+            return status
+        if b" red/" not in sdp or b"flexfec-03/" not in sdp:
+            return fail("%s SDP does not name RED and FlexFEC" % name)
+        if b"a=ssrc-group:FEC-FR " not in sdp or b"repair-window=" not in sdp:
+            return fail("%s SDP does not associate FlexFEC with the primary" % name)
         rtx = [packet for packet in media if packet["pt"] == by_payload["rtx"]["payload_type"]]
         red = [packet for packet in media if packet["pt"] == by_payload["red"]["payload_type"]]
         fec = [packet for packet in media if packet["pt"] == by_payload["flexfec"]["payload_type"]]
@@ -1408,11 +1568,7 @@ def check_video(name, scenario, media, pcap, sdp):
             status = check_vp8(name, stream, rows)
             if status:
                 return status
-            for packet in rows:
-                parsed = parse_vp8(packet["payload"])
-                if parsed and parsed["keyframe"]:
-                    widths.append(parsed["width"])
-                    break
+            widths.append(stream["width"])
             totals.append(sum(len(packet["payload"]) for packet in rows))
         elif payload == "vp9":
             status = check_vp9(name, stream, rows)
@@ -1526,7 +1682,7 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         status = check_impairments(name, document, media, library["sdp"], gen)
         if status:
             return status
-        status = check_packaging(name, document, media, library["sdp"], library["pcap"])
+        status = check_packaging(name, document, media, library["sdp"], library["pcap"], gen)
         if status:
             return status
         committed_path = SCENARIOS / library["expected_name"]
@@ -2103,22 +2259,19 @@ BANNED_DETECT_REFS = ("detect.cpp", "note_sequence", "note_jitter", "finish_rtp"
 def check_generator_source_has_no_detect_duplication(source_text, label="tests/data/generate_scenario.py"):
     """Guard against re-introducing a Python re-implementation of engine/detect.cpp."""
     tree = ast.parse(source_text, filename=label)
-    defined = {
-        node.name
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
+    defined = set()
+    literals = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            defined.add(node.name)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            literals.add(node.value)
     bad_funcs = sorted(defined & set(BANNED_DETECT_FUNCTIONS))
     if bad_funcs:
         return fail(
             "%s must not duplicate engine/detect.cpp logic (found %s); "
             "derive detect metrics from rtp_detect instead" % (label, ", ".join(bad_funcs))
         )
-    literals = {
-        node.value
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
-    }
     bad_literals = sorted(literals & set(BANNED_DETECT_LITERALS))
     if bad_literals:
         return fail(
@@ -2348,6 +2501,431 @@ def check_processed_video(rtp_process, gen):
     return 0
 
 
+def expect_check_fails(label, fn, snippet):
+    """Run a check expecting a non-zero return and a matching stderr message (never an exception)."""
+    buf = io.StringIO()
+    with contextlib.redirect_stderr(buf):
+        status = fn()
+    message = buf.getvalue().strip()
+    if status == 0:
+        return fail("%s unexpectedly passed; want failure containing %r" % (label, snippet))
+    if snippet not in message:
+        return fail("%s failed with %r, want %r" % (label, message, snippet))
+    return 0
+
+
+def check_hardening_self_tests(gen):
+    """Focused positive and negative tests for tightened padding, RTX SDP, and extension checks."""
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))["scenarios"]
+
+    def load_base(name):
+        return json.loads((SCENARIOS / ("%s.json" % name)).read_text(encoding="utf-8"))
+
+    # 1. Capture-order vs sequence-set invariants in check_padding.
+    probe_sc = load_base("pad_probe")
+    probe_sc["streams"][0]["impairment"] = {"reorder": {"pairs": [[0, 1]]}}
+    probe_gen = gen.generate(SCENARIOS / "pad_probe.json")
+    probe_media = iter_rtp(probe_gen["pcap"], scenario_pts(probe_sc))
+    # Reorder in capture order so a probe precedes its media packet and pairs are scrambled.
+    reordered_probe = [dict(p) for p in probe_media]
+    reordered_probe[0], reordered_probe[1] = reordered_probe[1], reordered_probe[0]
+    reordered_probe[2], reordered_probe[5] = reordered_probe[5], reordered_probe[2]
+    if check_padding("pad_probe", probe_sc, reordered_probe, probe_gen["sdp"]) != 0:
+        return fail("reordered probe stream with intact sequence pairing should pass check_padding")
+
+    # Probe + seq_wrap + reorder across the 65535 -> 0 boundary.
+    wrap_probe_sc = load_base("pad_probe")
+    wrap_probe_sc["streams"][0]["impairment"] = {
+        "seq_wrap": {"lead": 2},
+        "reorder": {"pairs": [[0, 1]]},
+    }
+    wrap_pcap, wrap_sdp = gen.build(wrap_probe_sc, manifest["pad_probe"], wrap_probe_sc["seed"])
+    wrap_media = [dict(p) for p in iter_rtp(wrap_pcap, scenario_pts(wrap_probe_sc))]
+    # Swap the (65535, 0) boundary pair in capture order.
+    idx_65535 = next(i for i, p in enumerate(wrap_media) if p["seq"] == 65535)
+    idx_0 = next(i for i, p in enumerate(wrap_media) if p["seq"] == 0)
+    wrap_media[idx_65535], wrap_media[idx_0] = wrap_media[idx_0], wrap_media[idx_65535]
+    if check_padding("pad_probe", wrap_probe_sc, wrap_media, wrap_sdp) != 0:
+        return fail("wrapped+reordered probe stream across 65535->0 should pass check_padding")
+
+    # Reordered trailer stream: valid permutation passes; broken sequence set fails.
+    tr_sc = load_base("pad_media")
+    tr_gen = gen.generate(SCENARIOS / "pad_media.json")
+    tr_media = iter_rtp(tr_gen["pcap"], scenario_pts(tr_sc))
+    tr_reorder_sc = load_base("pad_media")
+    tr_reorder_sc["streams"][0]["impairment"] = {"reorder": {"pairs": [[0, 1]]}}
+    tr_swapped = [dict(p) for p in tr_media]
+    tr_swapped[0], tr_swapped[1] = tr_swapped[1], tr_swapped[0]
+    if check_padding("pad_media", tr_reorder_sc, tr_swapped, tr_gen["sdp"]) != 0:
+        return fail("reordered trailer stream with intact sequence set should pass check_padding")
+
+    tr_broken_seq = [dict(p) for p in tr_swapped]
+    tr_broken_seq[3]["seq"] = (tr_broken_seq[3]["seq"] + 5) & 0xFFFF
+    status = expect_check_fails(
+        "reorder+trailer broken seq set",
+        lambda: check_padding("pad_media", tr_reorder_sc, tr_broken_seq, tr_gen["sdp"]),
+        "padding broke the sequence set",
+    )
+    if status:
+        return status
+
+    # Unexpected reorder without reorder impairment still fails.
+    status = expect_check_fails(
+        "unreordered trailer with swapped seqs",
+        lambda: check_padding("pad_media", tr_sc, tr_swapped, tr_gen["sdp"]),
+        "padding broke the sequence",
+    )
+    if status:
+        return status
+
+    # Probe with mismatched probe sequence (under loss so sequence-set check is skipped) fails pairing.
+    probe_loss_sc = load_base("pad_probe")
+    probe_loss_sc["streams"][0]["impairment"] = {
+        "random_loss": {"seed": 1, "probability_ppm": 250000},
+        "reorder": {"pairs": [[0, 1]]},
+    }
+    bad_probe_seq = [dict(p) for p in reordered_probe]
+    first_probe = next(i for i, p in enumerate(bad_probe_seq) if p["p_bit"])
+    bad_probe_seq[first_probe]["seq"] = (bad_probe_seq[first_probe]["seq"] + 100) & 0xFFFF
+    status = expect_check_fails(
+        "probe mismatched sequence",
+        lambda: check_padding("pad_probe", probe_loss_sc, bad_probe_seq, probe_gen["sdp"]),
+        "probe sequence does not follow its media packet",
+    )
+    if status:
+        return status
+
+    # Probe with duplicate probe sequence fails pairing cleanly.
+    dup_probe_seq = [dict(p) for p in reordered_probe]
+    probe_indices = [i for i, p in enumerate(dup_probe_seq) if p["p_bit"]]
+    dup_probe_seq[probe_indices[0]]["seq"] = dup_probe_seq[probe_indices[1]]["seq"]
+    status = expect_check_fails(
+        "probe duplicate sequence",
+        lambda: check_padding("pad_probe", probe_loss_sc, dup_probe_seq, probe_gen["sdp"]),
+        "has duplicate probe sequence",
+    )
+    if status:
+        return status
+
+    # Probe with mismatched timestamp fails pairing.
+    bad_probe_ts = [dict(p) for p in reordered_probe]
+    first_probe = next(i for i, p in enumerate(bad_probe_ts) if p["p_bit"])
+    bad_probe_ts[first_probe]["timestamp"] = (bad_probe_ts[first_probe]["timestamp"] + 1) & 0xFFFFFFFF
+    status = expect_check_fails(
+        "probe mismatched timestamp",
+        lambda: check_padding("pad_probe", probe_sc, bad_probe_ts, probe_gen["sdp"]),
+        "probe does not share timestamp and SSRC",
+    )
+    if status:
+        return status
+
+    # 2. Empty payload with P=1 must fail cleanly without IndexError across all padding kinds.
+    tr_empty = [dict(p) for p in tr_media]
+    tr_empty[0]["p_bit"] = True
+    tr_empty[0]["payload"] = b""
+    status = expect_check_fails(
+        "trailer empty padded payload",
+        lambda: check_padding("pad_media", tr_sc, tr_empty, tr_gen["sdp"]),
+        "trailer padding count is not inside the payload",
+    )
+    if status:
+        return status
+
+    mal_sc = load_base("pad_malformed")
+    mal_gen = gen.generate(SCENARIOS / "pad_malformed.json")
+    mal_media = iter_rtp(mal_gen["pcap"], scenario_pts(mal_sc))
+    mal_empty = [dict(p) for p in mal_media]
+    mal_empty[0]["p_bit"] = True
+    mal_empty[0]["payload"] = b""
+    status = expect_check_fails(
+        "malformed empty padded payload",
+        lambda: check_padding("pad_malformed", mal_sc, mal_empty, mal_gen["sdp"]),
+        "malformed padding packet is missing P bit or payload",
+    )
+    if status:
+        return status
+
+    probe_empty = [dict(p) for p in probe_media]
+    probe_empty[1]["p_bit"] = True
+    probe_empty[1]["payload"] = b""
+    status = expect_check_fails(
+        "probe empty padded payload",
+        lambda: check_padding("pad_probe", load_base("pad_probe"), probe_empty, probe_gen["sdp"]),
+        "does not insert one padding-only probe per media packet",
+    )
+    if status:
+        return status
+
+    rtx_sc = load_base("pad_rtx_probe")
+    rtx_gen = gen.generate(SCENARIOS / "pad_rtx_probe.json")
+    rtx_media = iter_rtp(rtx_gen["pcap"], scenario_pts(rtx_sc))
+    rtx_empty = [dict(p) for p in rtx_media]
+    first_rtx = next(i for i, p in enumerate(rtx_empty) if p["pt"] == 112)
+    rtx_empty[first_rtx]["p_bit"] = True
+    rtx_empty[first_rtx]["payload"] = b""
+    status = expect_check_fails(
+        "only empty padded payload",
+        lambda: check_padding("pad_rtx_probe", rtx_sc, rtx_empty, rtx_gen["sdp"]),
+        "probe packet is not padding-only",
+    )
+    if status:
+        return status
+
+    # 3a. Malformed padding requires every packet to be malformed (plus both zero and oversized).
+    mal_valid_trailer = [dict(p) for p in mal_media]
+    mal_valid_trailer[2]["p_bit"] = True
+    mal_valid_trailer[2]["payload"] = bytes(29) + bytes(3) + bytes((4,))
+    status = expect_check_fails(
+        "malformed with sneaked valid trailer packet",
+        lambda: check_padding("pad_malformed", mal_sc, mal_valid_trailer, mal_gen["sdp"]),
+        "malformed scenario contains a valid padded packet",
+    )
+    if status:
+        return status
+
+    mal_valid_probe = [dict(p) for p in mal_media]
+    mal_valid_probe[2]["p_bit"] = True
+    mal_valid_probe[2]["payload"] = bytes(15) + bytes((16,))
+    status = expect_check_fails(
+        "malformed with sneaked valid padding-only packet",
+        lambda: check_padding("pad_malformed", mal_sc, mal_valid_probe, mal_gen["sdp"]),
+        "malformed scenario contains a valid padded packet",
+    )
+    if status:
+        return status
+
+    mal_unpadded = [dict(p) for p in mal_media]
+    mal_unpadded[2]["p_bit"] = False
+    status = expect_check_fails(
+        "malformed with unpadded packet",
+        lambda: check_padding("pad_malformed", mal_sc, mal_unpadded, mal_gen["sdp"]),
+        "malformed padding packet is missing P bit or payload",
+    )
+    if status:
+        return status
+
+    mal_all_zero = [dict(p, payload=p["payload"][:-1] + b"\x00", p_bit=True) for p in mal_media]
+    status = expect_check_fails(
+        "malformed with only zero counts",
+        lambda: check_padding("pad_malformed", mal_sc, mal_all_zero, mal_gen["sdp"]),
+        "missing a zero padding count or an oversized count",
+    )
+    if status:
+        return status
+
+    mal_all_over = [dict(p, payload=p["payload"][:-1] + bytes((200,)), p_bit=True) for p in mal_media]
+    status = expect_check_fails(
+        "malformed with only oversized counts",
+        lambda: check_padding("pad_malformed", mal_sc, mal_all_over, mal_gen["sdp"]),
+        "missing a zero padding count or an oversized count",
+    )
+    if status:
+        return status
+
+    # 3b. RTX SDP checks must bind rtpmap, apt=, and FID to the RTX stream's own m= section.
+    rtx_bound = {item["stream"]["key"]: item for item in manifest_streams("pad_rtx_probe", rtx_sc)}
+    prim_ssrc = rtx_bound["audio"]["ssrc"]
+    rtx_ssrc = rtx_bound["rtx"]["ssrc"]
+    sdp_head = (
+        "v=0\r\no=- 1 1 IN IP4 192.0.2.94\r\ns=synthetic\r\nc=IN IP4 192.0.2.94\r\nt=0 0\r\n"
+    )
+    rtx_wrong_section_sdp = (
+        sdp_head
+        + "m=audio 18612 RTP/AVP 111 112\r\n"
+        + "a=rtpmap:111 opus/48000/2\r\n"
+        + "a=rtpmap:112 rtx/48000\r\n"
+        + "m=video 19999 RTP/AVP 96 97\r\n"
+        + "a=rtpmap:96 VP8/90000\r\n"
+        + "a=rtpmap:97 rtx/90000\r\n"
+        + "a=fmtp:97 apt=96\r\n"
+        + "a=ssrc-group:FID %d %d\r\n" % (prim_ssrc, rtx_ssrc)
+    ).encode("ascii")
+    status = expect_check_fails(
+        "RTX apt=/FID on wrong SDP m-section",
+        lambda: check_padding("pad_rtx_probe", rtx_sc, rtx_media, rtx_wrong_section_sdp),
+        "RTX m-section is missing a=fmtp:112 apt=111",
+    )
+    if status:
+        return status
+
+    rtx_wrong_pt_sdp = (
+        sdp_head
+        + "m=audio 18612 RTP/AVP 111 112\r\n"
+        + "a=rtpmap:111 opus/48000/2\r\n"
+        + "a=rtpmap:112 rtx/48000\r\n"
+        + "a=fmtp:99 apt=111\r\n"
+        + "a=ssrc-group:FID %d %d\r\n" % (prim_ssrc, rtx_ssrc)
+    ).encode("ascii")
+    status = expect_check_fails(
+        "RTX apt= on wrong fmtp payload type",
+        lambda: check_padding("pad_rtx_probe", rtx_sc, rtx_media, rtx_wrong_pt_sdp),
+        "RTX m-section is missing a=fmtp:112 apt=111",
+    )
+    if status:
+        return status
+
+    rtx_prefix_trap_sdp = (
+        sdp_head
+        + "m=audio 18612 RTP/AVP 111 112\r\n"
+        + "a=rtpmap:111 opus/48000/2\r\n"
+        + "a=rtpmap:112 rtx/48000\r\n"
+        + "a=fmtp:112 apt=1110\r\n"
+        + "a=ssrc-group:FID %d %d\r\n" % (prim_ssrc, rtx_ssrc)
+    ).encode("ascii")
+    status = expect_check_fails(
+        "RTX apt= prefix trap (1110 vs 111)",
+        lambda: check_padding("pad_rtx_probe", rtx_sc, rtx_media, rtx_prefix_trap_sdp),
+        "RTX m-section is missing a=fmtp:112 apt=111",
+    )
+    if status:
+        return status
+
+    rtx_fid_other_section_sdp = (
+        sdp_head
+        + "m=audio 18612 RTP/AVP 111 112\r\n"
+        + "a=rtpmap:111 opus/48000/2\r\n"
+        + "a=rtpmap:112 rtx/48000\r\n"
+        + "a=fmtp:112 apt=111\r\n"
+        + "m=video 19999 RTP/AVP 96\r\n"
+        + "a=ssrc-group:FID %d %d\r\n" % (prim_ssrc, rtx_ssrc)
+    ).encode("ascii")
+    status = expect_check_fails(
+        "RTX FID on wrong SDP m-section",
+        lambda: check_padding("pad_rtx_probe", rtx_sc, rtx_media, rtx_fid_other_section_sdp),
+        "RTX m-section is missing a=ssrc-group:FID",
+    )
+    if status:
+        return status
+
+    rtx_fid_reversed_sdp = (
+        sdp_head
+        + "m=audio 18612 RTP/AVP 111 112\r\n"
+        + "a=rtpmap:111 opus/48000/2\r\n"
+        + "a=rtpmap:112 rtx/48000\r\n"
+        + "a=fmtp:112 apt=111\r\n"
+        + "a=ssrc-group:FID %d %d\r\n" % (rtx_ssrc, prim_ssrc)
+    ).encode("ascii")
+    status = expect_check_fails(
+        "RTX FID with reversed SSRCs",
+        lambda: check_padding("pad_rtx_probe", rtx_sc, rtx_media, rtx_fid_reversed_sdp),
+        "RTX m-section is missing a=ssrc-group:FID",
+    )
+    if status:
+        return status
+
+    rtx_extra_param_sdp = (
+        sdp_head
+        + "m=audio 18612 RTP/AVP 111 112\r\n"
+        + "a=rtpmap:111 opus/48000/2\r\n"
+        + "a=rtpmap:112 rtx/48000\r\n"
+        + "a=fmtp:112 apt=111;rtx-time=3000\r\n"
+        + "a=ssrc-group:FID %d %d\r\n" % (prim_ssrc, rtx_ssrc)
+    ).encode("ascii")
+    if check_padding("pad_rtx_probe", rtx_sc, rtx_media, rtx_extra_param_sdp) != 0:
+        return fail("RTX fmtp with extra semicolon parameter should pass check_padding")
+
+    # Mitigation and packaging RTX checks also reject wrong-section apt=/FID.
+    burst_rtx_sc = load_base("impair_burst_rtx")
+    burst_rtx_gen = gen.generate(SCENARIOS / "impair_burst_rtx.json")
+    burst_rtx_media = iter_rtp(burst_rtx_gen["pcap"], scenario_pts(burst_rtx_sc))
+    burst_wrong_sdp = (
+        "v=0\r\no=- 1 1 IN IP4 192.0.2.89\r\ns=synthetic\r\nc=IN IP4 192.0.2.89\r\nt=0 0\r\n"
+        "m=audio 18492 RTP/AVP 111 112\r\n"
+        "a=rtpmap:111 opus/48000/2\r\n"
+        "a=rtpmap:112 rtx/48000\r\n"
+        "m=video 19999 RTP/AVP 96 97\r\n"
+        "a=fmtp:97 apt=96\r\n"
+        "a=ssrc-group:FID 1 2\r\n"
+    ).encode("ascii")
+    status = expect_check_fails(
+        "mitigation RTX apt=/FID on wrong SDP m-section",
+        lambda: check_impairments("impair_burst_rtx", burst_rtx_sc, burst_rtx_media, burst_wrong_sdp, gen),
+        "RTX m-section is missing a=fmtp:112 apt=111",
+    )
+    if status:
+        return status
+
+    repair_sc = load_base("webrtc_repair")
+    repair_gen = gen.generate(SCENARIOS / "webrtc_repair.json")
+    repair_media = iter_rtp(repair_gen["pcap"], scenario_pts(repair_sc))
+    repair_wrong_sdp = (
+        repair_gen["sdp"]
+        .replace(b"a=fmtp:112 apt=111\r\n", b"")
+        + b"m=video 19999 RTP/AVP 96 97\r\na=fmtp:97 apt=96\r\n"
+    )
+    status = expect_check_fails(
+        "packaging RTX apt= moved to decoy SDP m-section",
+        lambda: check_packaging("webrtc_repair", repair_sc, repair_media, repair_wrong_sdp, repair_gen["pcap"], gen),
+        "RTX m-section is missing a=fmtp:112 apt=111",
+    )
+    if status:
+        return status
+
+    # 4. RFC 8285 two-byte range 0x1000..0x100F, extmap scoping, and single-walk padding check.
+    for profile_id in range(0x1000, 0x1010):
+        # Include an inter-element 0 pad byte plus trailing 0 pad bytes -> 12 bytes (3 words).
+        body = bytes((1, 2, 0xAA, 0xBB, 0, 2, 1, 0xCC, 0, 0, 0, 0))
+        block = struct.pack(">HH", profile_id, len(body) // 4) + body
+        parsed = extension_ids(block)
+        if parsed != ("two-byte", [(1, b"\xaa\xbb"), (2, b"\xcc")], 5):
+            return fail("extension_ids did not recognize two-byte profile 0x%04x: got %r" % (profile_id, parsed))
+    for bad_id in (0x0FFF, 0x1010, 0x10FF, 0xBEEF):
+        block = struct.pack(">HH", bad_id, 1) + bytes((1, 1, 0xAA, 0))
+        if extension_ids(block) is not None:
+            return fail("extension_ids accepted invalid profile 0x%04x" % bad_id)
+    # One-byte 0xBEDE honors padding and ID 15 terminator.
+    one_byte_block = struct.pack(">HH", 0xBEDE, 2) + bytes((0x10, 0x55, 0x00, 0xF0, 0x20, 0x66, 0x00, 0x00))
+    if extension_ids(one_byte_block) != ("one-byte", [(1, b"\x55")], 1):
+        return fail("extension_ids one-byte terminator/padding parse failed")
+
+    # check_packaging accepts 0x100F two-byte profile on wire and rejects missing padding or wrong-section extmap.
+    bundle_sc = load_base("webrtc_bundle")
+    bundle_gen = gen.generate(SCENARIOS / "webrtc_bundle.json")
+    bundle_media = iter_rtp(bundle_gen["pcap"], scenario_pts(bundle_sc))
+    bundle_100f = []
+    for pkt in bundle_media:
+        copy = dict(pkt)
+        if copy["extension"].startswith(b"\x10\x00"):
+            copy["extension"] = b"\x10\x0f" + copy["extension"][2:]
+        bundle_100f.append(copy)
+    if check_packaging("webrtc_bundle", bundle_sc, bundle_100f, bundle_gen["sdp"], bundle_gen["pcap"], gen) != 0:
+        return fail("check_packaging rejected valid RFC 8285 two-byte profile 0x100F")
+
+    bundle_no_pad = []
+    for pkt in bundle_media:
+        copy = dict(pkt)
+        if copy["extension"].startswith(b"\x10\x00"):
+            # Strip trailing 4-byte zero word (body is 16 bytes of elements with 0 pad bytes).
+            raw_elems = copy["extension"][4:20]
+            copy["extension"] = struct.pack(">HH", 0x1000, len(raw_elems) // 4) + raw_elems
+        bundle_no_pad.append(copy)
+    status = expect_check_fails(
+        "two-byte extension missing zero padding byte",
+        lambda: check_packaging("webrtc_bundle", bundle_sc, bundle_no_pad, bundle_gen["sdp"], bundle_gen["pcap"], gen),
+        "two-byte extension has no padding byte",
+    )
+    if status:
+        return status
+
+    ext_sc = load_base("webrtc_header_ext")
+    ext_gen = gen.generate(SCENARIOS / "webrtc_header_ext.json")
+    ext_media = iter_rtp(ext_gen["pcap"], scenario_pts(ext_sc))
+    ext_lines = [line for line in ext_gen["sdp"].decode("ascii").splitlines() if not line.startswith("a=extmap:")]
+    ext_lines.append("m=video 19999 RTP/AVP 96")
+    for ext_id, uri in gen.EXTMAP:
+        ext_lines.append("a=extmap:%d %s" % (ext_id, uri))
+    ext_wrong_sdp = ("\r\n".join(ext_lines) + "\r\n").encode("ascii")
+    status = expect_check_fails(
+        "extmap moved to decoy SDP m-section",
+        lambda: check_packaging("webrtc_header_ext", ext_sc, ext_media, ext_wrong_sdp, ext_gen["pcap"], gen),
+        "SDP is missing extmap 1",
+    )
+    if status:
+        return status
+
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) not in (2, 3):
         print("usage: check_scenarios.py <rtp_detect> [rtp_detect.js]", file=sys.stderr)
@@ -2361,6 +2939,9 @@ def main() -> int:
     if status:
         return status
     status = check_no_duplicate_detect_logic(gen)
+    if status:
+        return status
+    status = check_hardening_self_tests(gen)
     if status:
         return status
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
