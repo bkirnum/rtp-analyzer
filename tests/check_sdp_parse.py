@@ -2,11 +2,13 @@
 """SDP text built in memory. rtp_detect must not throw, and LF rtpmap lines must parse."""
 
 import json
-import socket
-import struct
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pcap_helpers import ipv4_udp, pcap_from_frames as pcap, rtp_packet
 
 
 def fail(message):
@@ -14,35 +16,8 @@ def fail(message):
     return 1
 
 
-def pcap_packet(ts, frame):
-    usec = int(round((ts - int(ts)) * 1_000_000))
-    return struct.pack("<IIII", int(ts), usec, len(frame), len(frame)) + frame
-
-
-def ipv4_udp(src, dst, sport, dport, payload):
-    udp_len = 8 + len(payload)
-    udp = struct.pack(">HHHH", sport, dport, udp_len, 0) + payload
-    ip_len = 20 + len(udp)
-    header = struct.pack(
-        ">BBHHHBBH4s4s",
-        0x45, 0, ip_len, 1, 0, 64, 17, 0,
-        socket.inet_aton(src), socket.inet_aton(dst),
-    )
-    words = struct.unpack(">10H", header)
-    total = sum(words)
-    while total >> 16:
-        total = (total & 0xFFFF) + (total >> 16)
-    checksum = (~total) & 0xFFFF
-    header = struct.pack(
-        ">BBHHHBBH4s4s",
-        0x45, 0, ip_len, 1, 0, 64, 17, checksum,
-        socket.inet_aton(src), socket.inet_aton(dst),
-    )
-    return bytes.fromhex("001122334455aabbccddeeff0800") + header + udp
-
-
 def rtp(pt, seq=1, timestamp=0):
-    return struct.pack(">BBHII", 0x80, pt, seq, timestamp, 0x01020304) + bytes(4)
+    return rtp_packet(pt, seq, timestamp, 0x01020304, bytes(4))
 
 
 def sip(sdp, newline):
@@ -60,11 +35,6 @@ def sip(sdp, newline):
         body,
     ]
     return newline.join(headers).encode("ascii")
-
-
-def pcap(frames):
-    packets = [pcap_packet(1_700_000_000 + i * 0.02, frame) for i, frame in enumerate(frames)]
-    return struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1) + b"".join(packets)
 
 
 def detect(tool, blob):

@@ -12,9 +12,13 @@ Regenerate the committed capture with:
 """
 
 import json
-import socket
-import struct
+import sys
 from pathlib import Path
+
+_TESTS_DIR = str(Path(__file__).resolve().parents[1])
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+from pcap_helpers import ipv4_udp, pcap_from_timed_frames_us, rtcp_rr, rtp_packet as rtp
 
 
 def parse_key(value):
@@ -46,45 +50,6 @@ AUDIO_PACKETS = 96
 VIDEO_PACKETS = 80
 PCMU_PT = 0
 H264_PT = 102
-
-
-def pcap_packet(ts_us, frame):
-    sec = ts_us // 1_000_000
-    usec = ts_us % 1_000_000
-    return struct.pack("<IIII", sec, usec, len(frame), len(frame)) + frame
-
-
-def ipv4_udp(src, dst, sport, dport, payload):
-    udp_len = 8 + len(payload)
-    udp = struct.pack(">HHHH", sport, dport, udp_len, 0) + payload
-    ip_len = 20 + len(udp)
-    header = struct.pack(
-        ">BBHHHBBH4s4s",
-        0x45, 0, ip_len, 1, 0, 64, 17, 0,
-        socket.inet_aton(src), socket.inet_aton(dst),
-    )
-    words = struct.unpack(">10H", header)
-    total = sum(words)
-    while total >> 16:
-        total = (total & 0xFFFF) + (total >> 16)
-    checksum = (~total) & 0xFFFF
-    header = struct.pack(
-        ">BBHHHBBH4s4s",
-        0x45, 0, ip_len, 1, 0, 64, 17, checksum,
-        socket.inet_aton(src), socket.inet_aton(dst),
-    )
-    eth = bytes.fromhex("001122334455aabbccddeeff0800")
-    return eth + header + udp
-
-
-def rtp(pt, seq, timestamp, ssrc, payload):
-    header = struct.pack(">BBHII", 0x80, pt & 0x7F, seq & 0xFFFF, timestamp & 0xFFFFFFFF, ssrc)
-    return header + payload
-
-
-def rtcp_rr(ssrc):
-    # One empty receiver report: 8 bytes, length field 1.
-    return struct.pack(">BBHI", 0x80, 201, 1, ssrc)
 
 
 def sip(start_line, source_ip, audio_port, video_port):
@@ -162,8 +127,7 @@ def build_packets():
 
 
 def build_pcap():
-    packets = [pcap_packet(ts, frame) for ts, frame in build_packets()]
-    return struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1) + b"".join(packets)
+    return pcap_from_timed_frames_us(build_packets())
 
 
 def assert_documentation_only(blob):

@@ -2,12 +2,13 @@
 """Process selected streams from the synthetic call and a tiny PCMU pcap."""
 
 import json
-import socket
-import struct
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pcap_helpers import ipv4_udp, pcap_from_frames, rtp_packet
 
 
 def load_fixture():
@@ -34,44 +35,12 @@ def write_json(directory, name, streams):
     return path
 
 
-def pcap_packet(ts, frame):
-    usec = int(round((ts - int(ts)) * 1_000_000))
-    return struct.pack("<IIII", int(ts), usec, len(frame), len(frame)) + frame
-
-
-def ipv4_udp(src, dst, sport, dport, payload):
-    udp_len = 8 + len(payload)
-    udp = struct.pack(">HHHH", sport, dport, udp_len, 0) + payload
-    ip_len = 20 + len(udp)
-    header = struct.pack(
-        ">BBHHHBBH4s4s",
-        0x45, 0, ip_len, 1, 0, 64, 17, 0,
-        socket.inet_aton(src), socket.inet_aton(dst),
-    )
-    words = struct.unpack(">10H", header)
-    total = sum(words)
-    while total >> 16:
-        total = (total & 0xFFFF) + (total >> 16)
-    checksum = (~total) & 0xFFFF
-    header = struct.pack(
-        ">BBHHHBBH4s4s",
-        0x45, 0, ip_len, 1, 0, 64, 17, checksum,
-        socket.inet_aton(src), socket.inet_aton(dst),
-    )
-    return bytes.fromhex("001122334455aabbccddeeff0800") + header + udp
-
-
-def rtp(seq, timestamp, pt=0):
-    return struct.pack(">BBHII", 0x80, pt, seq, timestamp, 0x01020304) + bytes(160)
-
-
 def synthetic_pcap(path, pt=0):
-    packets = []
-    for i in range(10):
-        frame = ipv4_udp("10.0.0.1", "10.0.0.2", 4000, 4002, rtp(1000 + i, 160 * i, pt))
-        packets.append(pcap_packet(1_700_000_000 + i * 0.02, frame))
-    blob = struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1) + b"".join(packets)
-    path.write_bytes(blob)
+    frames = [
+        ipv4_udp("10.0.0.1", "10.0.0.2", 4000, 4002, rtp_packet(pt, 1000 + i, 160 * i, 0x01020304, bytes(160)))
+        for i in range(10)
+    ]
+    path.write_bytes(pcap_from_frames(frames))
 
 
 def fail(message):

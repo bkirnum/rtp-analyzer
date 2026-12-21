@@ -49,6 +49,7 @@ python3 tests/check_rtpmap_clock.py
 python3 tests/check_fixture_names.py
 python3 tests/check_synthetic_call_manifest.py
 python3 tests/check_pcap_hygiene.py
+python3 tests/check_pcap_builders.py
 python3 tests/check_enforcement_gaps.py
 python3 tests/check_timing_constants.py
 python3 tests/check_nack_loop.py

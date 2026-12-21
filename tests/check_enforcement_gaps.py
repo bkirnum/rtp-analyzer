@@ -15,12 +15,21 @@ tests/data/synthetic_call.json.
 
 import importlib.util
 import json
-import socket
 import struct
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pcap_helpers import (
+    DEFAULT_BASE_TS,
+    ipv4_frame as ipv4,
+    pcap_from_timed_frames_us,
+    rtcp_rr as build_rtcp_rr,
+    rtp_packet,
+    udp_segment as udp,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,39 +73,22 @@ def seeded_payload(seed, size):
     return bytes(data)
 
 
-def ipv4(src, dst, proto, segment):
-    header = struct.pack(
-        ">BBHHHBBH4s4s",
-        0x45, 0, 20 + len(segment), 1, 0, 64, proto, 0,
-        socket.inet_aton(src), socket.inet_aton(dst),
-    )
-    eth = bytes.fromhex("001122334455aabbccddeeff0800")
-    return eth + header + segment
-
-
-def udp(sport, dport, payload):
-    return struct.pack(">HHHH", sport, dport, 8 + len(payload), 0) + payload
-
-
 def tcp(sport, dport, payload):
     # Data offset 5 (20 bytes), PSH+ACK. The checker does not use the checksum.
     return struct.pack(">HHIIHHHH", sport, dport, 1, 1, (5 << 12) | 0x018, 65535, 0, 0) + payload
 
 
 def rtp(payload):
-    return struct.pack(">BBHII", 0x80, 0, 1, 0, 1) + payload
+    return rtp_packet(0, 1, 0, 1, payload)
 
 
 def rtcp_rr(extra):
-    return struct.pack(">BBHI", 0x80, 201, 1, 1) + extra
+    return build_rtcp_rr(1, extra)
 
 
 def pcap(frames):
-    chunks = [struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)]
-    for index, frame in enumerate(frames):
-        chunks.append(struct.pack("<IIII", 1_700_000_000, index, len(frame), len(frame)))
-        chunks.append(frame)
-    return b"".join(chunks)
+    base_us = DEFAULT_BASE_TS * 1_000_000
+    return pcap_from_timed_frames_us((base_us + index, frame) for index, frame in enumerate(frames))
 
 
 def sip(body_text):

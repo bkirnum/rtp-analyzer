@@ -6,12 +6,14 @@ Usage:
 """
 
 import json
-import socket
 import struct
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pcap_helpers import ipv4_udp, pcap_from_timed_frames as pcap, rtp_packet as rtp
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,38 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 def fail(message):
     print(message, file=sys.stderr)
     return 1
-
-
-def pcap_packet(ts, frame):
-    sec = int(ts)
-    usec = int(round((ts - sec) * 1_000_000))
-    return struct.pack("<IIII", sec, usec, len(frame), len(frame)) + frame
-
-
-def ipv4_udp(src, dst, sport, dport, payload):
-    udp_len = 8 + len(payload)
-    udp = struct.pack(">HHHH", sport, dport, udp_len, 0) + payload
-    ip_len = 20 + len(udp)
-    header = struct.pack(
-        ">BBHHHBBH4s4s",
-        0x45, 0, ip_len, 1, 0, 64, 17, 0,
-        socket.inet_aton(src), socket.inet_aton(dst),
-    )
-    words = struct.unpack(">10H", header)
-    total = sum(words)
-    while total >> 16:
-        total = (total & 0xFFFF) + (total >> 16)
-    checksum = (~total) & 0xFFFF
-    header = struct.pack(
-        ">BBHHHBBH4s4s",
-        0x45, 0, ip_len, 1, 0, 64, 17, checksum,
-        socket.inet_aton(src), socket.inet_aton(dst),
-    )
-    return bytes.fromhex("001122334455aabbccddeeff0800") + header + udp
-
-
-def rtp(pt, seq, timestamp, ssrc, payload):
-    return struct.pack(">BBHII", 0x80, pt & 0x7F, seq & 0xFFFF, timestamp & 0xFFFFFFFF, ssrc) + payload
 
 
 def sip(sdp):
@@ -69,11 +39,6 @@ def sip(sdp):
         body,
     ]
     return "\r\n".join(headers).encode("ascii")
-
-
-def pcap(items):
-    packets = [pcap_packet(ts, frame) for ts, frame in items]
-    return struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1) + b"".join(packets)
 
 
 def rtcp_nack(sender, media, pairs):
@@ -302,10 +267,7 @@ def draft_mask(offsets):
 
 
 def rtp_csrc(pt, seq, timestamp, ssrc, csrcs, payload):
-    header = struct.pack(">BBHII", 0x80 | (len(csrcs) & 0x0F), pt & 0x7F, seq & 0xFFFF, timestamp & 0xFFFFFFFF, ssrc)
-    for csrc in csrcs:
-        header += struct.pack(">I", csrc)
-    return header + payload
+    return rtp(pt, seq, timestamp, ssrc, payload, csrcs=csrcs)
 
 
 def rfc_flex_mask(sn_base, offsets):

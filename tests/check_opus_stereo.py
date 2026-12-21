@@ -3,12 +3,13 @@
 
 import base64
 import json
-import socket
-import struct
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pcap_helpers import ipv4_udp, pcap_from_frames, rtp_packet
 
 
 def fail(message):
@@ -41,37 +42,6 @@ def ogg_packets(blob):
     return packets
 
 
-def pcap_packet(ts, frame):
-    usec = int(round((ts - int(ts)) * 1_000_000))
-    return struct.pack("<IIII", int(ts), usec, len(frame), len(frame)) + frame
-
-
-def ipv4_udp(src, dst, sport, dport, payload):
-    udp_len = 8 + len(payload)
-    udp = struct.pack(">HHHH", sport, dport, udp_len, 0) + payload
-    ip_len = 20 + len(udp)
-    header = struct.pack(
-        ">BBHHHBBH4s4s",
-        0x45, 0, ip_len, 1, 0, 64, 17, 0,
-        socket.inet_aton(src), socket.inet_aton(dst),
-    )
-    words = struct.unpack(">10H", header)
-    total = sum(words)
-    while total >> 16:
-        total = (total & 0xFFFF) + (total >> 16)
-    checksum = (~total) & 0xFFFF
-    header = struct.pack(
-        ">BBHHHBBH4s4s",
-        0x45, 0, ip_len, 1, 0, 64, 17, checksum,
-        socket.inet_aton(src), socket.inet_aton(dst),
-    )
-    return bytes.fromhex("001122334455aabbccddeeff0800") + header + udp
-
-
-def rtp(seq, timestamp, payload):
-    return struct.pack(">BBHII", 0x80, 111, seq, timestamp, 0x0A0B0C0D) + payload
-
-
 def stereo_pcap(path):
     with tempfile.TemporaryDirectory() as tmp:
         ogg = Path(tmp) / "tone.ogg"
@@ -94,12 +64,11 @@ def stereo_pcap(path):
     if len(audio) < 10:
         raise RuntimeError("expected at least 10 opus frames, got %s" % len(audio))
     # 20 ms frames. The RTP clock is 48 kHz, so each step is 960, not 960*channels.
-    frames = []
-    for i, payload in enumerate(audio):
-        packet = ipv4_udp("10.1.1.1", "10.2.2.2", 5004, 5006, rtp(1000 + i, 960 * i, payload))
-        frames.append(pcap_packet(1_700_000_000 + i * 0.02, packet))
-    blob = struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1) + b"".join(frames)
-    path.write_bytes(blob)
+    frames = [
+        ipv4_udp("10.1.1.1", "10.2.2.2", 5004, 5006, rtp_packet(111, 1000 + i, 960 * i, 0x0A0B0C0D, payload))
+        for i, payload in enumerate(audio)
+    ]
+    path.write_bytes(pcap_from_frames(frames))
     return len(audio)
 
 

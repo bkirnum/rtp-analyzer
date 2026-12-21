@@ -1,10 +1,12 @@
 """Synthetic RTP captures for the chart tests. No real media."""
 
-import socket
-import struct
+import sys
+from pathlib import Path
 
-
-BASE_SEC = 1_700_000_000
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+from pcap_helpers import DEFAULT_BASE_TS as BASE_SEC, ipv4_udp, pcap_from_timed_frames_us, rtp_packet
 
 AUDIO_KEY = "udp|10.0.0.1:4000|10.0.0.2:4002|0x01020304"
 OPUS_KEY = "udp|10.0.0.1:4000|10.0.0.2:4004|0x11111111"
@@ -171,23 +173,18 @@ def pcap_bytes(streams):
     frames = []
     for src_port, dst_port, pt, ssrc, payload, packets in streams:
         for packet in packets:
-            rtp = struct.pack(
-                ">BBHII",
-                0x80,
-                ((0x80 if packet["marker"] else 0) | (pt & 0x7F)),
-                packet["seq"] & 0xFFFF,
-                packet["timestamp"] & 0xFFFFFFFF,
+            rtp = rtp_packet(
+                pt,
+                packet["seq"],
+                packet["timestamp"],
                 ssrc,
-            ) + payload
-            frame = _ipv4_udp("10.0.0.1", "10.0.0.2", src_port, dst_port, rtp)
-            frames.append((packet["offset_us"], frame))
+                payload,
+                marker=bool(packet["marker"]),
+            )
+            frame = ipv4_udp("10.0.0.1", "10.0.0.2", src_port, dst_port, rtp)
+            frames.append((BASE_SEC * 1_000_000 + packet["offset_us"], frame))
     frames.sort(key=lambda item: item[0])
-    blob = struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
-    for offset_us, frame in frames:
-        sec = BASE_SEC + offset_us // 1_000_000
-        usec = offset_us % 1_000_000
-        blob += struct.pack("<IIII", sec, usec, len(frame), len(frame)) + frame
-    return blob
+    return pcap_from_timed_frames_us(frames)
 
 
 def streams():
@@ -209,25 +206,3 @@ def selection():
             {"key": VIDEO_KEY, "codec": "H264/90000"},
         ]
     }
-
-
-def _ipv4_udp(src, dst, sport, dport, payload):
-    udp_len = 8 + len(payload)
-    udp = struct.pack(">HHHH", sport, dport, udp_len, 0) + payload
-    ip_len = 20 + len(udp)
-    header = struct.pack(
-        ">BBHHHBBH4s4s",
-        0x45, 0, ip_len, 1, 0, 64, 17, 0,
-        socket.inet_aton(src), socket.inet_aton(dst),
-    )
-    words = struct.unpack(">10H", header)
-    total = sum(words)
-    while total >> 16:
-        total = (total & 0xFFFF) + (total >> 16)
-    checksum = (~total) & 0xFFFF
-    header = struct.pack(
-        ">BBHHHBBH4s4s",
-        0x45, 0, ip_len, 1, 0, 64, 17, checksum,
-        socket.inet_aton(src), socket.inet_aton(dst),
-    )
-    return bytes.fromhex("001122334455aabbccddeeff0800") + header + udp
