@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdlib>
 #include <cstdio>
 #include <fstream>
@@ -22,7 +23,20 @@ extern std::map<std::string, std::string> global_map_ip_address_filter_dst_;
 extern std::map<std::string, std::string> global_map_udp_port_filter_src_;
 extern std::map<std::string, std::string> global_map_udp_port_filter_dst_;
 
-//TBD - Handle case where SDP indicates use of well known ports.
+namespace {
+
+uint16_t read_be16(const uint8_t* ptr) {
+  return static_cast<uint16_t>((static_cast<uint16_t>(ptr[0]) << 8) | ptr[1]);
+}
+
+uint32_t read_be32(const uint8_t* ptr) {
+  return (static_cast<uint32_t>(ptr[0]) << 24) |
+         (static_cast<uint32_t>(ptr[1]) << 16) |
+         (static_cast<uint32_t>(ptr[2]) << 8) |
+         static_cast<uint32_t>(ptr[3]);
+}
+
+}  // namespace
 
 /////////////////////////////////////////////////////////////////////////////
 linux_cooked_capture::linux_cooked_capture(const std::vector<uint8_t>& data, size_t start, size_t size)
@@ -209,9 +223,19 @@ null_loopback_protocol::null_loopback_protocol(const std::vector<uint8_t>& data,
 }
 ///////////////////////////////////////////////////////////////////
 
-// TBD - Split into V4 and V6
 internet_protocol::internet_protocol(const std::vector<uint8_t>& data, size_t start, size_t size, std::string mode)
-   : internet_layer::internet_layer(start, size) {
+   : internet_layer::internet_layer(start, size)
+   , version_(0)
+   , header_length_(0)
+   , differentiated_services_(0)
+   , total_length_(0)
+   , identification_(0)
+   , fragmented_(false)
+   , more_fragments_(false)
+   , fragment_offset_(0)
+   , time_to_live_(0)
+   , header_checksum_(0)
+   , checksum_valid_(false) {
   std::ostringstream oss_ip_address;
 
   size_ = 0;
@@ -268,7 +292,7 @@ internet_protocol::internet_protocol(const std::vector<uint8_t>& data, size_t st
   }
   else if (version_ == 6)
   {
-    size_ += 6;  // TBD - Ignore for now
+    size_ += 6;
 
     uint8_t protocol = (uint8_t)data[start + size_++];
     switch (protocol)
@@ -283,7 +307,7 @@ internet_protocol::internet_protocol(const std::vector<uint8_t>& data, size_t st
       return;
      }
 
-    size_ += 1;  // TBD - Ignore for now
+    size_ += 1;
 
     if (mode == "IPv6") {
       unsigned digits[8];
@@ -374,14 +398,12 @@ transmission_control_protocol::transmission_control_protocol(const std::vector<u
    port_src_ = std::to_string((unsigned)ntohs(*(uint16_t*)&data[start + size_])); size_ += 2;
    port_dst_ = std::to_string((unsigned)ntohs(*(uint16_t*)&data[start + size_])); size_ += 2;
 
-   sequence_number_ = ntohl(*(unsigned long*)&data[start + size_]); size_ += 4;
-   acknowledgment_number_ = ntohl(*(unsigned long*)&data[start + size_]); size_ += 4;
+   sequence_number_ = read_be32(&data[start + size_]); size_ += 4;
+   acknowledgment_number_ = read_be32(&data[start + size_]); size_ += 4;
    misc_.bytes = ntohs(*(uint16_t*)&data[start + size_]); size_ += 2;
    window_ = ntohs(*(uint16_t*)&data[start + size_]); size_ += 2;
    checksum_ = ntohs(*(uint16_t*)&data[start + size_]); size_ += 2;
    urgent_pointer_ = ntohs(*(uint16_t*)&data[start + size_]); size_ += 2;
-
-   //TBD Parse remaining TCP bytes and increment size_ accordingly.
 
    //Skip past options and padding.
    size_ = misc_.bits.data_offset * 4; //header size_ in bytes
@@ -398,39 +420,48 @@ void packet_list::put(std::shared_ptr<packet> packet) {
 }
 
 bool fragmented_packet_list::get(std::shared_ptr<packet> packet) {
-  size_t start = packet->transport_layer()->start();
-
+   std::vector<std::shared_ptr<class packet>> matched;
    for (auto it = packets_.begin(); it != packets_.end(); ) {
       if ((*it)->internet_protocol()->identification() == packet->internet_protocol()->identification()) {
-         //TBD - Handle case where packets inserted out of order.
-         //Insert fragmented payload after packet's internet layer.
-         packet->insert(start, (*it)->begin() + (*it)->transport_layer()->start(), (*it)->end());
-         start += (*it)->transport_layer()->size(); //TBD - Should be remaining size (transport layer + application layer).
+         matched.push_back(*it);
          it = packets_.erase(it);
       } else {
          it++;
       }
    }
+   std::stable_sort(matched.begin(), matched.end(), [](const std::shared_ptr<class packet>& a, const std::shared_ptr<class packet>& b) {
+      return a->internet_protocol()->fragment_offset() < b->internet_protocol()->fragment_offset();
+   });
+   size_t start = packet->transport_layer()->start();
+   for (const auto& fragment : matched) {
+      packet->insert(start, fragment->begin() + fragment->transport_layer()->start(), fragment->end());
+      start += fragment->transport_layer()->size();
+   }
    return true;
 }
 
 bool segmented_packet_list::get(std::shared_ptr<packet> packet) {
-  size_t start = packet->application_layer()->start();
-
-   //Remove the TCP payload for this packet, will be replaced with reassembled payload segments.
+   std::vector<std::shared_ptr<class packet>> matched;
    for (auto it = packets_.begin(); it != packets_.end(); ) {
       if (
          ((*it)->transmission_control_protocol()->port_src() == packet->transmission_control_protocol()->port_src()) &&
          ((*it)->transmission_control_protocol()->port_dst() == packet->transmission_control_protocol()->port_dst())
          ) {
-         //TBD - Handle case where packets inserted out of order.
-         //Insert segmented payload after packet's transport layer.
-         packet->insert(start, (*it)->begin() + (*it)->application_layer()->start(), (*it)->end());
-         start += (*it)->application_layer()->size();
+         matched.push_back(*it);
          it = packets_.erase(it);
       } else {
          it++;
       }
+   }
+   std::stable_sort(matched.begin(), matched.end(), [](const std::shared_ptr<class packet>& a, const std::shared_ptr<class packet>& b) {
+      return uint32_delta(
+         static_cast<uint32_t>(a->transmission_control_protocol()->sequence_number()),
+         static_cast<uint32_t>(b->transmission_control_protocol()->sequence_number())) < 0;
+   });
+   size_t start = packet->application_layer()->start();
+   for (const auto& segment : matched) {
+      packet->insert(start, segment->begin() + segment->application_layer()->start(), segment->end());
+      start += segment->application_layer()->size();
    }
    return true;
 }
@@ -481,8 +512,6 @@ virtual_extensible_lan::virtual_extensible_lan(
    } else {
       size_ += 4;
    }
-   // TBD - Required for VxLAN support
-   //packet_ = new class packet(&data[size_], size - size_, packet_no, link_layer_type);
 }
 
 media_port::media_port(const std::string& port)
@@ -956,15 +985,27 @@ realtime_transport_control_protocol::realtime_transport_control_protocol(const s
             break;
          }
          case 4: { // FIR
-            unsigned ssrc_value;
-            uint8_t seq_num;
+            const size_t packet_end = size_ + length;
+            if (packet_end > size) {
+               reset();
+               return;
+            }
             psfb << " FIR ( ";
-            // TBD - Can be multiple FCI per FIR
-            ssrc_value = ntohl(*(unsigned*)&data[start + size_]); size_ += 4;
-            psfb << "0x" << std::hex << std::setw(8) << std::setfill('0') << ssrc_value << ", ";
-            seq_num = data[start + size_]; size_ += 4;
-            psfb << std::dec << seq_num << " ) ";
-            //size_ += length;
+            if (length >= 8) {
+               size_t fci_offset = size_ + 8;
+               bool first = true;
+               while (fci_offset + 8 <= packet_end) {
+                  if (!first) psfb << ", ";
+                  first = false;
+                  const uint32_t ssrc_value = read_be32(&data[start + fci_offset]);
+                  const unsigned seq_num = data[start + fci_offset + 4];
+                  psfb << "0x" << std::hex << std::setw(8) << std::setfill('0') << ssrc_value
+                       << ", " << std::dec << seq_num;
+                  fci_offset += 8;
+               }
+            }
+            psfb << " ) ";
+            size_ = packet_end;
             break;
          }
          case 15: { // REMB
@@ -1014,7 +1055,9 @@ realtime_transport_protocol::realtime_transport_protocol(const std::vector<uint8
    , payload_type_("")
    , seq_num_(0)
    , timestamp_(0)
-   , ssrc_("") {
+   , ssrc_("")
+   , payload_(nullptr)
+   , payload_size_(0) {
   union {
     struct {
       uint8_t csrc_count : 4;
@@ -1033,9 +1076,12 @@ realtime_transport_protocol::realtime_transport_protocol(const std::vector<uint8
   } plt_marker;
 
   size_ = 0;
+  if (start > data.size() || size > data.size() - start || size <= 12) {
+    reset();
+    return;
+  }
   flags.byte = data[start + size_++];
   version_ = flags.fields.version;
-  //if ((version_ != 2) && (version_ != 0))
   if (version_ != 2) {
     reset();
     return;
@@ -1050,82 +1096,55 @@ realtime_transport_protocol::realtime_transport_protocol(const std::vector<uint8
   int payload_type = plt_marker.fields.plt;
   payload_type_ = std::to_string((unsigned)payload_type);
 
-  seq_num_ = ntohs(*(uint16_t*)&data[start + size_]); size_ += 2;
-  if (size_ >= size) {
-    //Invalid / malformed RTP packet  (TBD - RTCP?)
-    reset();
-    return;
-  }
-  timestamp_ = ntohl(*(unsigned*)&data[start + size_]); size_ += 4;
-  if (size_ >= size) {
-    //Invalid / malformed RTP packet  (TBD - RTCP?)
-    reset();
-    return;
-  }
-  unsigned ssrc_value = ntohl(*(unsigned*)&data[start + size_]); size_ += 4;
-     std::ostringstream ssrc;
+  seq_num_ = read_be16(&data[start + size_]); size_ += 2;
+  timestamp_ = read_be32(&data[start + size_]); size_ += 4;
+  unsigned ssrc_value = read_be32(&data[start + size_]); size_ += 4;
+  std::ostringstream ssrc;
   ssrc << "0x" << std::hex << std::setw(8) << std::setfill('0') << ssrc_value;
   ssrc_ = ssrc.str();
-  if (size_ >= size) {
-    //Invalid / malformed RTP packet  (TBD - RTCP?)
+
+  if (size_ + static_cast<size_t>(csrc_count_) * 4 >= size) {
     reset();
     return;
   }
-
   for (int i = 0; i < (int)csrc_count_; i++) {
-    csrc_[i] = ntohl(*(unsigned*)&data[start + size_]); size_ += 4;
-    if (size_ >= size)
-    {
-      //Invalid / malformed RTP packet  (TBD - RTCP?)
-      reset();
-      return;
-    }
+    csrc_[i] = read_be32(&data[start + size_]); size_ += 4;
   }
 
-  //RFC-5285
+  //RFC-8285
   if (extension_) {
-    magic_number_.one_byte = ntohs(*(uint16_t*)&data[start + size_]); size_ += 2;
-    if (size_ >= size)
-    {
-      //Invalid / malformed RTP packet
+    if (size_ + 4 >= size) {
       reset();
       return;
     }
-    extension_length_ = ntohs(*(uint16_t*)&data[start + size_]); size_ += 2;
-    extension_size_ = extension_length_ * 4; //Each extension is 4 bytes
+    magic_number_.one_byte = read_be16(&data[start + size_]); size_ += 2;
+    extension_length_ = read_be16(&data[start + size_]); size_ += 2;
+    extension_size_ = extension_length_ * 4;
     if ((size_ + extension_size_) >= size) {
-      //Invalid / malformed RTP packet
       reset();
       return;
     }
-    ///////////////////////////////////////////////////////////
-    // TBD - Parse header extension(s)
-    ///////////////////////////////////////////////////////////
     // one_byte holds the full 16-bit profile. The two-byte form is 0x1000
     // with the RFC 8285 application bits in the low nibble (0x1000..0x100F).
     const uint16_t extension_profile = magic_number_.one_byte;
-    if (extension_profile == 0xBEDE) { //magic word for one byte header
+    if (extension_profile == 0xBEDE) {
       extension_form_ = "one-byte";
-      size_t size = 0;
-      for (int i = extension_size_; i > 1; ) {
-        int length;
-        union {
-          struct {
-            uint8_t length : 4;
-            uint8_t id : 4;
-          } fields;
-          uint8_t header;
-        } one_byte;
-        one_byte.header = data[start + size_ + size];
-        if (one_byte.fields.id == 0) {
-          //padding
-          i--;
+      size_t offset = 0;
+      while (offset < extension_size_) {
+        const uint8_t header = data[start + size_ + offset];
+        const uint8_t id = static_cast<uint8_t>((header >> 4) & 0x0F);
+        if (id == 0) {
+          offset += 1;
           continue;
         }
-        //Data
-        length = (one_byte.fields.length + 1);
-        size += length + 1;
-        i -= length + 1;
+        if (id == 15) {
+          break;
+        }
+        const size_t length = static_cast<size_t>(header & 0x0F) + 1u;
+        if (offset + 1u + length > extension_size_) {
+          break;
+        }
+        offset += 1u + length;
       }
       size_ += extension_size_;
     }
@@ -1151,14 +1170,7 @@ realtime_transport_protocol::realtime_transport_protocol(const std::vector<uint8
       size_ += extension_size_;
     }
     else {
-       //Unknown header extension magic number
-       //Skip past the header extension data
        size_ += extension_size_;
-    }
-    if (size_ >= size) {
-       //Invalid / malformed RTP packet
-       reset();
-       return;
     }
   }
 
@@ -1199,6 +1211,8 @@ void realtime_transport_protocol::reset() {
   seq_num_ = 0;
   timestamp_ = 0;
   ssrc_.clear();
+  payload_ = nullptr;
+  payload_size_ = 0;
 }
 
 void realtime_transport_control_protocol::reset() {
