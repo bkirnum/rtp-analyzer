@@ -106,6 +106,9 @@ public:
   // SDP encryption is known after the stream object is constructed. The CSV
   // header is written on the first packet, so the flag has to be updated first.
   void       set_encrypted(bool encrypted) { is_encrypted_ = encrypted; }
+  // A second SSRC on the same port and payload type needs the SSRC in the
+  // file name. The first stream on that port keeps the historical name.
+  void       set_distinguish_ssrc(bool distinguish) { distinguish_ssrc_ = distinguish; }
 
   std::string     GetStatisticsHeader();
   std::string     GetStatistics(std::shared_ptr<packet> packet);
@@ -128,6 +131,9 @@ public:
   std::string     ssrc() {
     return ssrc_;
   };
+  std::string     payload_type() {
+    return payload_type_;
+  };
 private:
   std::string    ssrc_;
 
@@ -136,6 +142,7 @@ private:
   std::string    filename_base_;
   std::string    filename_media_;
   std::string    filename_csv_;
+  bool           distinguish_ssrc_ = false;
   std::ofstream  file_csv_;
 
 // Logs uint8_ arrays for each packet with some Wireshark like comments

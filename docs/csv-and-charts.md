@@ -6,7 +6,7 @@ Numbers in the examples are invented so the arithmetic is easy to check. They ar
 
 ## Which file you get
 
-A stream is one direction: source IP, source port, destination IP, destination port, and SSRC. The file name starts with the session number (four digits), then the 5-tuple and the payload type of the first packet:
+A stream is one direction: source IP, source port, destination IP, destination port, and SSRC. Simulcast layers that share a video port stay separate streams, each with its own jitter, loss, and frames. The file name starts with the session number (four digits), then the 5-tuple and the payload type of the first packet. When a second SSRC uses that same port and payload type, the later file also includes the SSRC so the layers do not overwrite each other. A stream whose SSRC changes and whose sequence continues stays one file:
 
 ```text
 0000_s_10.1.0.1_40000_d_10.1.0.2_40002_pt111.opus-48000-1.csv

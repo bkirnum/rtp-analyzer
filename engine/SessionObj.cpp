@@ -406,6 +406,7 @@ void media_stream::Process(std::shared_ptr<packet> packet, double network_time, 
                  << "_d_" << ip_address_dst_.c_str()
                  <<   "_" << port_dst_.c_str();
     fileame_base << "_pt" << packet->realtime_transport_protocol()->payload_type().c_str();
+    if (distinguish_ssrc_) fileame_base << "_" << ssrc_.c_str();
     filename_base_ = fileame_base.str();
   }
   ////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1546,6 +1547,16 @@ void session::insert(class std::shared_ptr<packet> packet, double network_time, 
    //If we did not find a corresponding media stream create a new one.
    media_stream* media_stream = new class media_stream(packet, map_port_payload_type_codec_, map_media_type_payload_type_options_, id_, media_type, port_encrypted(get_port(media_type)), output_path_);
    if (NULL == media_stream) return;
+   for (auto it = media_streams_.begin(); it != media_streams_.end(); it++) {
+      if ((*it)->ip_address_src() == packet->internet_protocol()->ip_address_src() &&
+          (*it)->ip_address_dst() == packet->internet_protocol()->ip_address_dst() &&
+          (*it)->port_src() == packet->transport_layer()->port_src() &&
+          (*it)->port_dst() == packet->transport_layer()->port_dst() &&
+          (*it)->payload_type() == packet->realtime_transport_protocol()->payload_type()) {
+         media_stream->set_distinguish_ssrc(true);
+         break;
+      }
+   }
    new_stream_added = true;
    media_streams_.push_back(media_stream);
    if (("audio" == media_type) ||
@@ -1687,17 +1698,14 @@ bool media_stream::belongs_to(std::shared_ptr<packet> packet)
       if (ip_address_dst_ != packet->internet_protocol()->ip_address_dst()) return false;
       if (port_src_ != packet->transport_layer()->port_src()) return false;
       if (port_dst_ != packet->transport_layer()->port_dst()) return false;
-      //SSRC can change for a given stream and payload type can change (i.e. RFC-2833).
-      //if (ssrc_ != packet->realtime_transport_protocol()->ssrc()) return false;
-      if ((ssrc_ != packet->realtime_transport_protocol()->ssrc()) && (payload_type_ != packet->realtime_transport_protocol()->payload_type()))
-      {
-         if (ip_address_src_ != packet->internet_protocol()->ip_address_src()) return false;
-         if (ip_address_dst_ != packet->internet_protocol()->ip_address_dst()) return false;
-         if (port_src_ != packet->transport_layer()->port_src()) return false;
-         if (port_dst_ != packet->transport_layer()->port_dst()) return false;
-         return false;
-      }
-      return true;
+      // Same SSRC stays on this stream even when the payload type changes
+      // (RFC 2833, comfort noise). A different SSRC is a different simulcast
+      // layer unless the sequence number continues, which is an SSRC change
+      // on the same stream.
+      if (ssrc_ == packet->realtime_transport_protocol()->ssrc()) return true;
+      if (payload_type_ != packet->realtime_transport_protocol()->payload_type()) return false;
+      const uint16_t next = static_cast<uint16_t>(seq_num_prev_ + 1);
+      return packet->realtime_transport_protocol()->seq_num() == next;
    }
    else if (packet->realtime_transport_control_protocol() && media_extractor_video_)
    {

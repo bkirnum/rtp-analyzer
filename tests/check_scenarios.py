@@ -1730,6 +1730,10 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         status = check_process_metrics(name, committed["process"], capture, tool)
         if status:
             return status
+        if name == "vp8_simulcast":
+            status = check_simulcast_csv(name, capture, tool, committed)
+            if status:
+                return status
     return 0
 
 
@@ -2417,6 +2421,64 @@ def process_snapshot(stream_json, rtp_process, capture, keys):
         })
     rows.sort(key=lambda row: row["ssrc"])
     return rows
+
+
+def check_simulcast_csv(name, capture, tool, committed):
+    """Each simulcast SSRC is its own CSV, with that layer's packet count."""
+    stream_json = Path(tool).with_name("stream_json")
+    rtp_process = Path(tool).with_name("rtp_process")
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    keys = list(manifest["scenarios"][name]["keys"].values())
+    want = {row["ssrc"]: row["packets"] for row in committed["process"]}
+    with tempfile.TemporaryDirectory() as tmp:
+        selection = Path(tmp) / "select.json"
+        selection.write_text(json.dumps({"streams": [{"key": key} for key in keys]}), encoding="utf-8")
+        result = subprocess.run(
+            [str(stream_json), str(capture), str(selection)],
+            check=False, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            return fail("%s stream_json failed: %s" % (name, result.stderr or result.stdout))
+        document = json.loads(result.stdout)
+        streams = document.get("streams") or []
+        if len(streams) != len(keys):
+            return fail("%s CSV stream count: got %s want %s" % (name, len(streams), len(keys)))
+        seen = set()
+        for stream in streams:
+            key = stream.get("key") or ""
+            ssrc = key.rsplit("|", 1)[-1]
+            csv_text = stream.get("csv") or ""
+            rows = [line for line in csv_text.splitlines() if line.strip()]
+            if len(rows) < 2:
+                return fail("%s %s CSV has no packet rows" % (name, ssrc))
+            header = [cell.strip() for cell in rows[0].split(",")]
+            ssrc_at = header.index("SSRC")
+            ssrcs = {line.split(",")[ssrc_at].strip() for line in rows[1:]}
+            if ssrcs != {ssrc}:
+                return fail("%s CSV for %s mixed SSRCs %s" % (name, ssrc, ", ".join(sorted(ssrcs))))
+            if stream.get("packets") != want.get(ssrc):
+                return fail("%s %s packets %s want %s" % (name, ssrc, stream.get("packets"), want.get(ssrc)))
+            seen.add(ssrc)
+        if seen != set(want):
+            return fail("%s CSV SSRCs %s want %s" % (name, sorted(seen), sorted(want)))
+        out = Path(tmp) / "out"
+        processed = subprocess.run(
+            [str(rtp_process), "--select", str(selection), str(capture), "-o", str(out)],
+            check=False, capture_output=True, text=True,
+        )
+        if processed.returncode != 0:
+            return fail("%s rtp_process failed: %s" % (name, processed.stderr or processed.stdout))
+        csvs = [path for path in out.glob("*.csv") if path.name != "mitigation.csv"]
+        if len(csvs) != len(keys):
+            return fail("%s rtp_process CSV count: got %s want %s" % (name, len(csvs), len(keys)))
+        for path in csvs:
+            lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            header = [cell.strip() for cell in lines[0].split(",")]
+            ssrc_at = header.index("SSRC")
+            ssrcs = {line.split(",")[ssrc_at].strip() for line in lines[1:]}
+            if len(ssrcs) != 1:
+                return fail("%s %s mixed SSRCs %s" % (name, path.name, ", ".join(sorted(ssrcs))))
+    return 0
 
 
 def check_process_metrics(name, expected, capture, tool):

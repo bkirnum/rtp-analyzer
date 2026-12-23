@@ -49,6 +49,8 @@ struct LiveStream {
   std::string src_port;
   std::string dst_port;
   std::string ssrc;
+  std::string payload_type;
+  bool distinguish_ssrc = false;
   Resolved resolved;
   int session_id = 0;
   bool named = false;
@@ -236,6 +238,7 @@ void ensure_names(LiveStream& stream, const std::string& payload_type) {
   base.width(width);
   base << "_s_" << stream.src_ip << "_" << stream.src_port << "_d_" << stream.dst_ip << "_" << stream.dst_port;
   base << "_pt" << payload_type;
+  if (stream.distinguish_ssrc) base << "_" << stream.ssrc;
   const std::string filename_base = base.str();
   const auto slash = stream.resolved.codec.find('/');
   const std::string label = slash == std::string::npos ? stream.resolved.codec : stream.resolved.codec.substr(0, slash);
@@ -256,16 +259,28 @@ void ensure_names(LiveStream& stream, const std::string& payload_type) {
   stream.named = true;
 }
 
-bool same_flow(const LiveStream& stream, const std::shared_ptr<packet>& parsed) {
+bool same_endpoints(const LiveStream& stream, const std::shared_ptr<packet>& parsed) {
   auto ip = parsed->internet_protocol();
   auto udp = parsed->user_datagram_protocol();
   return stream.src_ip == ip->ip_address_src() && stream.dst_ip == ip->ip_address_dst() &&
          stream.src_port == udp->port_src() && stream.dst_port == udp->port_dst();
 }
 
+bool same_flow(const LiveStream& stream, const std::shared_ptr<packet>& parsed) {
+  if (!same_endpoints(stream, parsed)) return false;
+  auto rtp = parsed->realtime_transport_protocol();
+  if (!rtp) return false;
+  if (stream.ssrc == rtp->ssrc()) return true;
+  // An SSRC change keeps the next sequence number. A simulcast layer starts
+  // its own sequence space, so it must not join this stream.
+  if (stream.payload_type != rtp->payload_type()) return false;
+  const uint16_t next = static_cast<uint16_t>(stream.seq_num_prev + 1);
+  return rtp->seq_num() == next;
+}
+
 bool session_matches(const LiveSession& session, const std::shared_ptr<packet>& parsed) {
   for (const LiveStream* stream : session.streams) {
-    if (same_flow(*stream, parsed)) return true;
+    if (same_endpoints(*stream, parsed)) return true;
   }
   auto udp = parsed->user_datagram_protocol();
   const std::string src = udp->port_src();
@@ -577,6 +592,13 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
       stream->src_port = udp->port_src();
       stream->dst_port = udp->port_dst();
       stream->ssrc = rtp->ssrc();
+      stream->payload_type = rtp->payload_type();
+      for (LiveStream* existing : session->streams) {
+        if (same_endpoints(*existing, parsed) && existing->payload_type == stream->payload_type) {
+          stream->distinguish_ssrc = true;
+          break;
+        }
+      }
       stream->resolved = item->second;
       stream->session_id = session->id;
       stream->summary.key = key;
