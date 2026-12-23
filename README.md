@@ -72,7 +72,7 @@ node tests/check_charts.js
 
 ## What you get
 
-For each stream you keep, the page reports packets, loss, sequence errors, duplicates, out-of-order packets, jitter (including an RFC 3550 estimate), clock drift, duration, and bitrate. Charts plot RTP time against capture time, sequence gaps, and inter-arrival jitter, and they shade congestion and loss bursts. A mitigation chart shows wire loss against what NACK, RTX, RED, ULPFEC, and FlexFEC still leave behind.
+For each stream you keep, the page reports packets, loss, sequence errors, duplicates, out-of-order packets, jitter (including an RFC 3550 estimate), clock drift, duration, and bitrate. Simulcast layers on the same port are separate streams, so those stats stay per layer. Charts plot RTP time against capture time, sequence gaps, and inter-arrival jitter, and they shade congestion and loss bursts. A mitigation chart shows wire loss against what NACK, RTX, RED, ULPFEC, and FlexFEC still leave behind.
 
 SRTP payloads are not decrypted. EVS and EVRC decoding is not supported yet. Video is stats, charts, a CSV, and the raw payload.
 

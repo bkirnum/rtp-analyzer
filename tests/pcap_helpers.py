@@ -104,6 +104,39 @@ def pcap_from_timed_frames_us(items):
     return PCAP_GLOBAL_HEADER + b"".join(pcap_packet_us(ts_us, frame) for ts_us, frame in items)
 
 
+def rewrite_classic_pcap_rtp(pcap_bytes, mutate):
+    """Rewrite RTP sequence numbers in a little-endian classic pcap.
+
+    mutate(ssrc, seq) returns the new sequence number, or None to drop the packet.
+    """
+    data = bytearray(pcap_bytes)
+    if data[:4] != PCAP_GLOBAL_HEADER[:4]:
+        raise RuntimeError("capture is not a little-endian classic pcap")
+    out = bytearray(data[:24])
+    offset = 24
+    while offset + 16 <= len(data):
+        incl = struct.unpack_from("<I", data, offset + 8)[0]
+        frame = bytearray(data[offset + 16:offset + 16 + incl])
+        header = data[offset:offset + 16]
+        offset += 16 + incl
+        keep = True
+        if len(frame) >= 42 and frame[12:14] == b"\x08\x00":
+            ihl = (frame[14] & 0x0F) * 4
+            if frame[23] == 17 and len(frame) >= 14 + ihl + 8 + 12:
+                rtp_at = 14 + ihl + 8
+                if frame[rtp_at] >> 6 == 2:
+                    seq, _ts, ssrc = struct.unpack_from(">HII", frame, rtp_at + 2)
+                    new_seq = mutate(ssrc, seq)
+                    if new_seq is None:
+                        keep = False
+                    elif new_seq != seq:
+                        struct.pack_into(">H", frame, rtp_at + 2, new_seq & 0xFFFF)
+        if keep:
+            out.extend(header)
+            out.extend(frame)
+    return bytes(out)
+
+
 def pcap_from_frames(frames, *, start=DEFAULT_BASE_TS, step=DEFAULT_STEP_S):
     """Classic pcap file from frames spaced by `step` seconds starting at `start`."""
     return pcap_from_timed_frames((start + index * step, frame) for index, frame in enumerate(frames))

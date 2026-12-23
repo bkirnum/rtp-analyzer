@@ -28,6 +28,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+import pcap_helpers
 DATA = ROOT / "tests" / "data"
 GENERATOR = DATA / "generate_scenario.py"
 WRITER = DATA / "scenario_writer.py"
@@ -1730,6 +1732,10 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         status = check_process_metrics(name, committed["process"], capture, tool)
         if status:
             return status
+        if name == "vp8_simulcast":
+            status = check_simulcast_csv(name, capture, tool, committed)
+            if status:
+                return status
     return 0
 
 
@@ -2419,6 +2425,180 @@ def process_snapshot(stream_json, rtp_process, capture, keys):
     return rows
 
 
+def rtp_csv_ssrcs(path):
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    header = [cell.strip() for cell in lines[0].split(",")]
+    ssrc_at = header.index("SSRC")
+    seq_at = header.index("Sequence Number")
+    rows = []
+    for line in lines[1:]:
+        cells = line.split(",")
+        rows.append((cells[ssrc_at].strip(), int(cells[seq_at].strip())))
+    return rows
+
+
+def process_both(tool, capture, keys, out):
+    stream_json = Path(tool).with_name("stream_json")
+    rtp_process = Path(tool).with_name("rtp_process")
+    out.mkdir(parents=True, exist_ok=True)
+    selection = out / "select.json"
+    selection.write_text(json.dumps({"streams": [{"key": key} for key in keys]}), encoding="utf-8")
+    result = subprocess.run(
+        [str(stream_json), str(capture), str(selection)],
+        check=False, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr or result.stdout or "stream_json failed")
+    document = json.loads(result.stdout)
+    if document.get("error"):
+        raise RuntimeError(document["error"])
+    processed = subprocess.run(
+        [str(rtp_process), "--select", str(selection), str(capture), "-o", str(out / "csv")],
+        check=False, capture_output=True, text=True,
+    )
+    if processed.returncode != 0:
+        raise RuntimeError(processed.stderr or processed.stdout or "rtp_process failed")
+    csvs = sorted(path for path in (out / "csv").glob("*.csv") if path.name != "mitigation.csv")
+    return document.get("streams") or [], csvs
+
+
+def check_ssrc_regressions(gen, tool):
+    """Neighbouring simulcast sequences stay split; an SSRC handover stays one CSV."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scenario = json.loads((SCENARIOS / "vp8_simulcast.json").read_text(encoding="utf-8"))
+        for stream, seq in zip(scenario["streams"], (1000, 1002, 1008)):
+            stream["seq_start"] = seq
+        scenario_path = root / "vp8_simulcast.json"
+        scenario_path.write_text(json.dumps(scenario), encoding="utf-8")
+        generated = gen.generate(scenario_path)
+        capture = root / "simulcast.pcap"
+        capture.write_bytes(generated["pcap"])
+        manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        keys = list(manifest["scenarios"]["vp8_simulcast"]["keys"].values())
+        streams, csvs = process_both(tool, capture, keys, root / "simulcast")
+        if len(streams) != 3 or len(csvs) != 3:
+            return fail(
+                "neighbouring simulcast sequences: stream_json %s streams, rtp_process %s CSVs"
+                % (len(streams), len(csvs))
+            )
+        for path in csvs:
+            ssrcs = {ssrc for ssrc, _seq in rtp_csv_ssrcs(path)}
+            if len(ssrcs) != 1:
+                return fail("neighbouring simulcast CSV %s mixed %s" % (path.name, sorted(ssrcs)))
+        reported = {(stream.get("key") or "").rsplit("|", 1)[-1] for stream in streams}
+        if reported != {"0x51c00001", "0x51c00002", "0x51c00003"}:
+            return fail("neighbouring simulcast stream_json SSRCs %s" % sorted(reported))
+
+        changed = gen.generate(SCENARIOS / "impair_ssrc_change.json")
+        change_path = root / "ssrc-change.pcap"
+        change_path.write_bytes(changed["pcap"])
+        detect = json.loads(subprocess.check_output([tool, str(change_path), "--json"]))
+        change_keys = [row["key"] for row in detect["candidates"] if row.get("kind") == "rtp"]
+        if len(change_keys) != 2:
+            return fail("ssrc change detect keys: %s" % change_keys)
+
+        dropped = pcap_helpers.rewrite_classic_pcap_rtp(changed["pcap"], lambda ssrc, seq: None if ssrc == 0x11010007 and seq == 1011 else seq)
+        drop_path = root / "ssrc-gap.pcap"
+        drop_path.write_bytes(dropped)
+        _streams, csvs = process_both(tool, drop_path, change_keys, root / "gap")
+        if len(csvs) != 1:
+            return fail("SSRC change with a lost switch packet wrote %s CSVs" % len(csvs))
+        rows = rtp_csv_ssrcs(csvs[0])
+        if len(rows) != 23:
+            return fail("SSRC change with a lost switch packet wrote %s rows" % len(rows))
+
+        restarted = pcap_helpers.rewrite_classic_pcap_rtp(
+            changed["pcap"],
+            lambda ssrc, seq: (40000 + (seq - 1012)) if ssrc == 0x11010008 else seq,
+        )
+        restart_path = root / "ssrc-restart.pcap"
+        restart_path.write_bytes(restarted)
+        _streams, csvs = process_both(tool, restart_path, change_keys, root / "restart")
+        if len(csvs) != 1:
+            return fail("SSRC change with a restarted sequence wrote %s CSVs" % len(csvs))
+        rows = rtp_csv_ssrcs(csvs[0])
+        if len(rows) != 24:
+            return fail("SSRC change with a restarted sequence wrote %s rows" % len(rows))
+
+        for pair in ([11, 12], [10, 12]):
+            reordered = json.loads((SCENARIOS / "impair_ssrc_change.json").read_text(encoding="utf-8"))
+            reordered["streams"][0]["impairment"]["reorder"] = {"pairs": [pair]}
+            reorder_scenario = root / ("ssrc-reorder-%s-%s.json" % (pair[0], pair[1]))
+            reorder_scenario.write_text(json.dumps(reordered), encoding="utf-8")
+            generated_reorder = gen.generate(reorder_scenario)
+            reorder_path = root / ("ssrc-reorder-%s-%s.pcap" % (pair[0], pair[1]))
+            reorder_path.write_bytes(generated_reorder["pcap"])
+            streams, csvs = process_both(tool, reorder_path, change_keys, root / ("reorder-%s-%s" % (pair[0], pair[1])))
+            if len(streams) != 1 or len(csvs) != 1:
+                return fail(
+                    "SSRC change with reorder %s: stream_json %s streams, rtp_process %s CSVs"
+                    % (pair, len(streams), len(csvs))
+                )
+            rows = rtp_csv_ssrcs(csvs[0])
+            if len(rows) != 24:
+                return fail("SSRC change with reorder %s wrote %s rows" % (pair, len(rows)))
+    return 0
+
+
+def check_simulcast_csv(name, capture, tool, committed):
+    """Each simulcast SSRC is its own CSV, with that layer's packet count."""
+    stream_json = Path(tool).with_name("stream_json")
+    rtp_process = Path(tool).with_name("rtp_process")
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    keys = list(manifest["scenarios"][name]["keys"].values())
+    want = {row["ssrc"]: row["packets"] for row in committed["process"]}
+    with tempfile.TemporaryDirectory() as tmp:
+        selection = Path(tmp) / "select.json"
+        selection.write_text(json.dumps({"streams": [{"key": key} for key in keys]}), encoding="utf-8")
+        result = subprocess.run(
+            [str(stream_json), str(capture), str(selection)],
+            check=False, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            return fail("%s stream_json failed: %s" % (name, result.stderr or result.stdout))
+        document = json.loads(result.stdout)
+        streams = document.get("streams") or []
+        if len(streams) != len(keys):
+            return fail("%s CSV stream count: got %s want %s" % (name, len(streams), len(keys)))
+        seen = set()
+        for stream in streams:
+            key = stream.get("key") or ""
+            ssrc = key.rsplit("|", 1)[-1]
+            csv_text = stream.get("csv") or ""
+            rows = [line for line in csv_text.splitlines() if line.strip()]
+            if len(rows) < 2:
+                return fail("%s %s CSV has no packet rows" % (name, ssrc))
+            header = [cell.strip() for cell in rows[0].split(",")]
+            ssrc_at = header.index("SSRC")
+            ssrcs = {line.split(",")[ssrc_at].strip() for line in rows[1:]}
+            if ssrcs != {ssrc}:
+                return fail("%s CSV for %s mixed SSRCs %s" % (name, ssrc, ", ".join(sorted(ssrcs))))
+            if stream.get("packets") != want.get(ssrc):
+                return fail("%s %s packets %s want %s" % (name, ssrc, stream.get("packets"), want.get(ssrc)))
+            seen.add(ssrc)
+        if seen != set(want):
+            return fail("%s CSV SSRCs %s want %s" % (name, sorted(seen), sorted(want)))
+        out = Path(tmp) / "out"
+        processed = subprocess.run(
+            [str(rtp_process), "--select", str(selection), str(capture), "-o", str(out)],
+            check=False, capture_output=True, text=True,
+        )
+        if processed.returncode != 0:
+            return fail("%s rtp_process failed: %s" % (name, processed.stderr or processed.stdout))
+        csvs = [path for path in out.glob("*.csv") if path.name != "mitigation.csv"]
+        if len(csvs) != len(keys):
+            return fail("%s rtp_process CSV count: got %s want %s" % (name, len(csvs), len(keys)))
+        for path in csvs:
+            lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            header = [cell.strip() for cell in lines[0].split(",")]
+            ssrc_at = header.index("SSRC")
+            ssrcs = {line.split(",")[ssrc_at].strip() for line in lines[1:]}
+            if len(ssrcs) != 1:
+                return fail("%s %s mixed SSRCs %s" % (name, path.name, ", ".join(sorted(ssrcs))))
+    return 0
+
+
 def check_process_metrics(name, expected, capture, tool):
     stream_json = Path(tool).with_name("stream_json")
     rtp_process = Path(tool).with_name("rtp_process")
@@ -2975,6 +3155,12 @@ def main() -> int:
         status = check_processed_video(process, gen)
     except (RuntimeError, OSError, ValueError, json.JSONDecodeError) as error:
         return fail("video process checks: %s" % error)
+    if status:
+        return status
+    try:
+        status = check_ssrc_regressions(gen, tool)
+    except (RuntimeError, OSError, ValueError, json.JSONDecodeError) as error:
+        return fail("ssrc regression checks: %s" % error)
     if status:
         return status
     if wasm_js:
