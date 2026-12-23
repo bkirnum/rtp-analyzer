@@ -903,7 +903,7 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
                      }
                      else
                      {
-                        //buffer = &media_buffer_[media_buffer_offset];
+                        buffer = &media_buffer_[media_buffer_offset];
                      }
                      //if (((channels_ * samples * sizeof(short)) > media_buffer_.size()) || (samples < 0))
                      //{
