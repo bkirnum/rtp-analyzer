@@ -1,6 +1,6 @@
 # Build the browser engine and publish it with GitHub Pages.
-# The project site is served at /rtp-analyzer/. Pages in web/ use relative
-# URLs, so scripts, styles, and the wasm module resolve under that subpath.
+# The project site is served at /rtp-analyzer/. The app lives in web/, so
+# the sample loader's ../tests/data requests resolve inside the site.
 #
 # The repository owner has to enable Pages (Settings → Pages → Source:
 # GitHub Actions) before this workflow can deploy. GitHub Pages on a private
@@ -12,6 +12,7 @@ on:
   push:
     branches:
       - main
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -55,9 +56,42 @@ jobs:
 
       - name: Assemble the static site
         run: |
-          mkdir -p site
+          mkdir -p site/web
           cp web/index.html web/style.css web/app.js web/chart.js web/charts.js \
-            web/rtp_detect.js web/rtp_detect.wasm web/NOTICE site/
+            web/rtp_detect.js web/rtp_detect.wasm web/NOTICE site/web/
+          python3 - <<'PY'
+          import json
+          import shutil
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          manifest_src = Path("tests/data/synthetic_call.json")
+          manifest = json.loads(manifest_src.read_text(encoding="utf-8"))
+          subprocess.check_call([sys.executable, "tests/data/make_synthetic_call.py"])
+          capture = Path(manifest["path"])
+          if not capture.is_file():
+              raise SystemExit("synthetic capture was not generated")
+          manifest_dst = Path("site") / manifest_src
+          capture_dst = Path("site") / capture
+          manifest_dst.parent.mkdir(parents=True, exist_ok=True)
+          capture_dst.parent.mkdir(parents=True, exist_ok=True)
+          shutil.copy2(manifest_src, manifest_dst)
+          shutil.copy2(capture, capture_dst)
+          PY
+          cat > site/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <title>RTP Analyzer</title>
+            <script>location.replace("web/" + location.search + location.hash);</script>
+          </head>
+          <body>
+            <p><a href="web/">RTP Analyzer</a></p>
+          </body>
+          </html>
+          EOF
           touch site/.nojekyll
 
       - name: Upload GitHub Pages artifact
@@ -67,6 +101,7 @@ jobs:
 
   deploy:
     name: Deploy
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     environment:

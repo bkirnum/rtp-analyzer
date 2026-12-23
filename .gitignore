@@ -17,6 +17,7 @@ DerivedData/
 *.dSYM.zip
 *.app
 build/
+site/
 timeline.xctimeline
 playground.xcworkspace
 

@@ -24,9 +24,9 @@ python3 -m http.server 8000
 
 Open http://localhost:8000/web/ and use **Open .pcap**.
 
-**Load synthetic sample** reads the capture path from `../tests/data/synthetic_call.json`, so it only works when the server’s root is this repository. The generator `tests/data/make_synthetic_call.py` reads that same manifest. `tests/data/generate_scenario.py` reads a scenario under `tests/data/scenarios` and the matching manifest entry, then writes a pcap and the SDP (and, with `--update` or `--rtp-detect`, expected detect metrics from `rtp_detect`). The capture is not part of the GitHub Pages site.
+**Load synthetic sample** reads the capture path from `../tests/data/synthetic_call.json`, so the page has to be served from `web/` with `tests/data` beside it. The generator `tests/data/make_synthetic_call.py` reads that same manifest. `tests/data/generate_scenario.py` reads a scenario under `tests/data/scenarios` and the matching manifest entry, then writes a pcap and the SDP (and, with `--update` or `--rtp-detect`, expected detect metrics from `rtp_detect`).
 
-The same static files are what GitHub Pages serves. [`.github/workflows/pages.yml`](.github/workflows/pages.yml) builds the WebAssembly app and deploys it with `actions/deploy-pages` on every push to `main`, and when the workflow is run by hand. Asset URLs are relative, so the project site works from the `/rtp-analyzer/` subpath. In the repository settings, set Pages → Source to **GitHub Actions**. On a private repository, GitHub Pages may require a paid plan.
+[`.github/workflows/pages.yml`](.github/workflows/pages.yml) builds the WebAssembly app, generates the synthetic capture, and deploys the site with `actions/deploy-pages` on every push to `main`, and when the workflow is run by hand. Pull requests build the same site artifact and do not deploy. The published app is under `web/`, and the generated manifest and capture are under `tests/data/`, so the sample button’s relative requests stay inside the project site. `/rtp-analyzer/` redirects to `web/`. Asset URLs are relative, so the project site works from the `/rtp-analyzer/` subpath. In the repository settings, set Pages → Source to **GitHub Actions**. On a private repository, GitHub Pages may require a paid plan.
 
 ## Tests
 
