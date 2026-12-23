@@ -2520,6 +2520,24 @@ def check_ssrc_regressions(gen, tool):
         rows = rtp_csv_ssrcs(csvs[0])
         if len(rows) != 24:
             return fail("SSRC change with a restarted sequence wrote %s rows" % len(rows))
+
+        for pair in ([11, 12], [10, 12]):
+            reordered = json.loads((SCENARIOS / "impair_ssrc_change.json").read_text(encoding="utf-8"))
+            reordered["streams"][0]["impairment"]["reorder"] = {"pairs": [pair]}
+            reorder_scenario = root / ("ssrc-reorder-%s-%s.json" % (pair[0], pair[1]))
+            reorder_scenario.write_text(json.dumps(reordered), encoding="utf-8")
+            generated_reorder = gen.generate(reorder_scenario)
+            reorder_path = root / ("ssrc-reorder-%s-%s.pcap" % (pair[0], pair[1]))
+            reorder_path.write_bytes(generated_reorder["pcap"])
+            streams, csvs = process_both(tool, reorder_path, change_keys, root / ("reorder-%s-%s" % (pair[0], pair[1])))
+            if len(streams) != 1 or len(csvs) != 1:
+                return fail(
+                    "SSRC change with reorder %s: stream_json %s streams, rtp_process %s CSVs"
+                    % (pair, len(streams), len(csvs))
+                )
+            rows = rtp_csv_ssrcs(csvs[0])
+            if len(rows) != 24:
+                return fail("SSRC change with reorder %s wrote %s rows" % (pair, len(rows)))
     return 0
 
 

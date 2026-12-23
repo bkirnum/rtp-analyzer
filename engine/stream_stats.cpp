@@ -480,7 +480,7 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
     ssrc_observations.push_back(SsrcObservation{
         ip->ip_address_src(), std::stoi(udp->port_src()),
         ip->ip_address_dst(), std::stoi(udp->port_dst()),
-        rtp->payload_type(), rtp->ssrc()});
+        rtp->payload_type(), rtp->ssrc(), rtp->seq_num()});
   }, read_error);
   if (!scanned || !read_error.empty()) {
     result.error = read_error.empty() ? "cannot read capture" : read_error;

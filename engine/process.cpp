@@ -111,7 +111,7 @@ bool scan_capture(const std::string& filename, std::map<std::string, SeenStream>
     ssrc_observations.push_back(SsrcObservation{
         ip->ip_address_src(), std::stoi(udp->port_src()),
         ip->ip_address_dst(), std::stoi(udp->port_dst()),
-        rtp->payload_type(), rtp->ssrc()});
+        rtp->payload_type(), rtp->ssrc(), rtp->seq_num()});
   }
   pcap_close(pcap);
   for (auto& item : seen) {
