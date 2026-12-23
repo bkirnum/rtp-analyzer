@@ -12,6 +12,7 @@
 #include "ContainerIVF.h"
 #include "ContainerWAV.h"
 #include "SessionObj.h"
+#include "ssrc_chain.hpp"
 #include "opus_toc.hpp"
 #include "rtpmap.hpp"
 #include "static_payload.hpp"
@@ -379,7 +380,6 @@ void media_stream::Process(std::shared_ptr<packet> packet, double network_time, 
 
   if (!packet->realtime_transport_protocol())
     return;
-
   l_uiTimeStamp = packet->realtime_transport_protocol()->timestamp();
   seq_num = packet->realtime_transport_protocol()->seq_num();
 
@@ -903,7 +903,7 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
                      }
                      else
                      {
-                        //buffer = &media_buffer_[media_buffer_offset];
+                        buffer = &media_buffer_[media_buffer_offset];
                      }
                      //if (((channels_ * samples * sizeof(short)) > media_buffer_.size()) || (samples < 0))
                      //{
@@ -1427,6 +1427,16 @@ session::session(std::shared_ptr<packet> packet, std::string& codec, std::map<st
       port_dst_video_rtp_ = packet->transport_layer()->port_dst();
       media_stream = new class media_stream(packet, map_port_payload_type_codec_, map_media_type_payload_type_options_, id_, media_type, port_encrypted(port_dst_video_rtp_), output_path_);
       if (NULL == media_stream) return;
+      if (ssrc_chains_ && packet->transport_layer()) {
+         media_stream->set_canonical_ssrc(ssrc_chain_canonical(
+             *ssrc_chains_,
+             packet->internet_protocol()->ip_address_src(),
+             std::stoi(packet->transport_layer()->port_src()),
+             packet->internet_protocol()->ip_address_dst(),
+             std::stoi(packet->transport_layer()->port_dst()),
+             packet->realtime_transport_protocol()->payload_type(),
+             packet->realtime_transport_protocol()->ssrc()));
+      }
       media_streams_.push_back(media_stream);
    }
 }
@@ -1441,6 +1451,23 @@ session::~session()
    media_streams_.clear();
    //media_streams_.erase(media_streams_.begin(), media_streams_.end());
    count_--;
+}
+
+void session::set_ssrc_chains(const std::map<std::string, std::string>* chains) {
+   ssrc_chains_ = chains;
+   if (!chains) return;
+   for (auto it = media_streams_.begin(); it != media_streams_.end(); it++) {
+      media_stream* stream = *it;
+      if (!stream || stream->port_src().empty()) continue;
+      stream->set_canonical_ssrc(ssrc_chain_canonical(
+          *chains,
+          stream->ip_address_src(),
+          std::stoi(stream->port_src()),
+          stream->ip_address_dst(),
+          std::stoi(stream->port_dst()),
+          stream->payload_type(),
+          stream->ssrc()));
+   }
 }
 
 void session::apply_port_encryption(const std::map<std::string, bool>& ports) {
@@ -1535,11 +1562,34 @@ void session::insert(class std::shared_ptr<packet> packet, double network_time, 
    if (options.size()) map_media_type_payload_type_options_[media_type][payload_type] = options;
    if (!media_streams_.empty())
    {
+      // Exact SSRC first, so an older layer cannot take a packet that
+      // belongs to a newer stream on the same port.
       for (auto it = media_streams_.begin(); it != media_streams_.end(); it++)
       {
          if (!(*it)->belongs_to(packet)) continue;
          (*it)->Process(packet, network_time_, capture_time);
          return;
+      }
+      if (ssrc_chains_ && packet->internet_protocol() && packet->transport_layer())
+      {
+         const std::string canonical = ssrc_chain_canonical(
+             *ssrc_chains_,
+             packet->internet_protocol()->ip_address_src(),
+             std::stoi(packet->transport_layer()->port_src()),
+             packet->internet_protocol()->ip_address_dst(),
+             std::stoi(packet->transport_layer()->port_dst()),
+             packet->realtime_transport_protocol()->payload_type(),
+             packet->realtime_transport_protocol()->ssrc());
+         for (auto it = media_streams_.begin(); it != media_streams_.end(); it++)
+         {
+            if ((*it)->ip_address_src() != packet->internet_protocol()->ip_address_src()) continue;
+            if ((*it)->ip_address_dst() != packet->internet_protocol()->ip_address_dst()) continue;
+            if ((*it)->port_src() != packet->transport_layer()->port_src()) continue;
+            if ((*it)->port_dst() != packet->transport_layer()->port_dst()) continue;
+            if ((*it)->canonical_ssrc() != canonical) continue;
+            (*it)->Process(packet, network_time_, capture_time);
+            return;
+         }
       }
    }
    //Can't create a new media stream when first packet is comfort noise or a telephone-event.
@@ -1547,6 +1597,16 @@ void session::insert(class std::shared_ptr<packet> packet, double network_time, 
    //If we did not find a corresponding media stream create a new one.
    media_stream* media_stream = new class media_stream(packet, map_port_payload_type_codec_, map_media_type_payload_type_options_, id_, media_type, port_encrypted(get_port(media_type)), output_path_);
    if (NULL == media_stream) return;
+   if (ssrc_chains_ && packet->internet_protocol() && packet->transport_layer()) {
+      media_stream->set_canonical_ssrc(ssrc_chain_canonical(
+          *ssrc_chains_,
+          packet->internet_protocol()->ip_address_src(),
+          std::stoi(packet->transport_layer()->port_src()),
+          packet->internet_protocol()->ip_address_dst(),
+          std::stoi(packet->transport_layer()->port_dst()),
+          packet->realtime_transport_protocol()->payload_type(),
+          packet->realtime_transport_protocol()->ssrc()));
+   }
    for (auto it = media_streams_.begin(); it != media_streams_.end(); it++) {
       if ((*it)->ip_address_src() == packet->internet_protocol()->ip_address_src() &&
           (*it)->ip_address_dst() == packet->internet_protocol()->ip_address_dst() &&
@@ -1699,13 +1759,10 @@ bool media_stream::belongs_to(std::shared_ptr<packet> packet)
       if (port_src_ != packet->transport_layer()->port_src()) return false;
       if (port_dst_ != packet->transport_layer()->port_dst()) return false;
       // Same SSRC stays on this stream even when the payload type changes
-      // (RFC 2833, comfort noise). A different SSRC is a different simulcast
-      // layer unless the sequence number continues, which is an SSRC change
-      // on the same stream.
-      if (ssrc_ == packet->realtime_transport_protocol()->ssrc()) return true;
-      if (payload_type_ != packet->realtime_transport_protocol()->payload_type()) return false;
-      const uint16_t next = static_cast<uint16_t>(seq_num_prev_ + 1);
-      return packet->realtime_transport_protocol()->seq_num() == next;
+      // (RFC 2833, comfort noise). A different SSRC is matched separately,
+      // and only when a capture scan showed a handover rather than a
+      // concurrent simulcast layer.
+      return ssrc_ == packet->realtime_transport_protocol()->ssrc();
    }
    else if (packet->realtime_transport_control_protocol() && media_extractor_video_)
    {
@@ -1831,6 +1888,7 @@ session* session_manager::new_session(std::shared_ptr<packet> packet, std::strin
 
    if (session)
    {
+      session->set_ssrc_chains(&ssrc_chains_);
       if ((session->media_streams_size() > 0) || (session->has_sdp_info()))
       {
          sessions_.insert(sessions_.end(), session);

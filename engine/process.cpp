@@ -1,6 +1,7 @@
 #include "process.hpp"
 
 #include "detect.hpp"
+#include "ssrc_chain.hpp"
 #include "mitigation.hpp"
 #include "Options.h"
 #include "Packet.h"
@@ -55,7 +56,8 @@ bool is_dtls(const uint8_t* payload, size_t size) {
 }
 
 bool scan_capture(const std::string& filename, std::map<std::string, SeenStream>& seen,
-                  std::map<std::string, bool>& encrypted_ports, std::string& error) {
+                  std::map<std::string, bool>& encrypted_ports,
+                  std::vector<SsrcObservation>& ssrc_observations, std::string& error) {
   char pcap_error[PCAP_ERRBUF_SIZE];
   pcap_t* pcap = pcap_open_offline(filename.c_str(), pcap_error);
   if (!pcap) {
@@ -106,6 +108,10 @@ bool scan_capture(const std::string& filename, std::map<std::string, SeenStream>
     SeenStream& stream = seen[key];
     stream.dst_port = udp->port_dst();
     stream.payload_types.insert(rtp->payload_type());
+    ssrc_observations.push_back(SsrcObservation{
+        ip->ip_address_src(), std::stoi(udp->port_src()),
+        ip->ip_address_dst(), std::stoi(udp->port_dst()),
+        rtp->payload_type(), rtp->ssrc()});
   }
   pcap_close(pcap);
   for (auto& item : seen) {
@@ -172,7 +178,9 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
 
   std::map<std::string, SeenStream> seen;
   std::map<std::string, bool> encrypted_ports;
-  if (!scan_capture(request.capture_path, seen, encrypted_ports, result.error)) return result;
+  std::vector<SsrcObservation> ssrc_observations;
+  if (!scan_capture(request.capture_path, seen, encrypted_ports, ssrc_observations, result.error)) return result;
+  const std::map<std::string, std::string> ssrc_chains = ssrc_handover_chains(ssrc_observations);
 
   std::map<std::string, Resolved> resolved;
   std::map<std::string, StreamProcessStatus> outcomes;
@@ -252,6 +260,7 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
   {
   session_manager sessions;
   sessions.set_path(output_path);
+  sessions.set_ssrc_chains(ssrc_chains);
   while (pcap_next_ex(pcap, &header, &bytes) > 0) {
     if (!header || !bytes) continue;
     packet_no++;

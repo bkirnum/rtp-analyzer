@@ -134,6 +134,10 @@ public:
   std::string     payload_type() {
     return payload_type_;
   };
+  void            set_canonical_ssrc(const std::string& canonical) { canonical_ssrc_ = canonical; }
+  std::string     canonical_ssrc() const {
+    return canonical_ssrc_.empty() ? ssrc_ : canonical_ssrc_;
+  }
 private:
   std::string    ssrc_;
 
@@ -143,6 +147,7 @@ private:
   std::string    filename_media_;
   std::string    filename_csv_;
   bool           distinguish_ssrc_ = false;
+  std::string    canonical_ssrc_;
   std::ofstream  file_csv_;
 
 // Logs uint8_ arrays for each packet with some Wireshark like comments
@@ -360,8 +365,10 @@ public:
   }
   // Copy SDP RTP/SAVP results onto this session and onto streams already created.
   void apply_port_encryption(const std::map<std::string, bool>& ports);
+  void set_ssrc_chains(const std::map<std::string, std::string>* chains);
 private:
   std::map<std::string, bool> map_port_encrypted_;
+  const std::map<std::string, std::string>* ssrc_chains_ = nullptr;
 
   std::ofstream file_sdp_;
   const std::filesystem::path output_path_;
@@ -401,6 +408,10 @@ public:
   void set_path(std::filesystem::path& path) {
     output_path_ = path;
   };
+  void set_ssrc_chains(const std::map<std::string, std::string>& chains) {
+    ssrc_chains_ = chains;
+  }
 private:
   std::filesystem::path output_path_;
+  std::map<std::string, std::string> ssrc_chains_;
 };

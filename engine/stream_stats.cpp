@@ -3,6 +3,7 @@
 #include "Options.h"
 #include "audio_decode.hpp"
 #include "detect.hpp"
+#include "ssrc_chain.hpp"
 #include "rtpmap.hpp"
 #include "Packet.h"
 #include "g711_tables.hpp"
@@ -49,6 +50,7 @@ struct LiveStream {
   std::string src_port;
   std::string dst_port;
   std::string ssrc;
+  std::string canonical_ssrc;
   std::string payload_type;
   bool distinguish_ssrc = false;
   Resolved resolved;
@@ -270,12 +272,21 @@ bool same_flow(const LiveStream& stream, const std::shared_ptr<packet>& parsed) 
   if (!same_endpoints(stream, parsed)) return false;
   auto rtp = parsed->realtime_transport_protocol();
   if (!rtp) return false;
-  if (stream.ssrc == rtp->ssrc()) return true;
-  // An SSRC change keeps the next sequence number. A simulcast layer starts
-  // its own sequence space, so it must not join this stream.
-  if (stream.payload_type != rtp->payload_type()) return false;
-  const uint16_t next = static_cast<uint16_t>(stream.seq_num_prev + 1);
-  return rtp->seq_num() == next;
+  return stream.ssrc == rtp->ssrc();
+}
+
+bool same_handover(const LiveStream& stream, const std::shared_ptr<packet>& parsed,
+                   const std::map<std::string, std::string>& chains) {
+  if (!same_endpoints(stream, parsed)) return false;
+  auto rtp = parsed->realtime_transport_protocol();
+  auto udp = parsed->user_datagram_protocol();
+  auto ip = parsed->internet_protocol();
+  if (!rtp || !udp || !ip) return false;
+  const std::string canonical = ssrc_chain_canonical(
+      chains, ip->ip_address_src(), std::stoi(udp->port_src()),
+      ip->ip_address_dst(), std::stoi(udp->port_dst()),
+      rtp->payload_type(), rtp->ssrc());
+  return !stream.canonical_ssrc.empty() && stream.canonical_ssrc == canonical;
 }
 
 bool session_matches(const LiveSession& session, const std::shared_ptr<packet>& parsed) {
@@ -435,6 +446,7 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
   std::map<std::string, std::map<std::string, std::string>> sdp_by_port;
   std::map<std::string, std::map<std::string, std::string>> encoding_by_port;
   std::map<std::string, bool> encrypted_ports;
+  std::vector<SsrcObservation> ssrc_observations;
   std::string read_error;
   const bool scanned = read_capture_buffer(data, size, [&](const CapturePacketView& view) {
     if (!read_error.empty()) return;
@@ -465,6 +477,10 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
     SeenStream& stream = seen[key];
     stream.dst_port = udp->port_dst();
     stream.payload_types.insert(rtp->payload_type());
+    ssrc_observations.push_back(SsrcObservation{
+        ip->ip_address_src(), std::stoi(udp->port_src()),
+        ip->ip_address_dst(), std::stoi(udp->port_dst()),
+        rtp->payload_type(), rtp->ssrc()});
   }, read_error);
   if (!scanned || !read_error.empty()) {
     result.error = read_error.empty() ? "cannot read capture" : read_error;
@@ -535,6 +551,7 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
     resolved[item.key] = resolved_item;
   }
 
+  const std::map<std::string, std::string> ssrc_chains = ssrc_handover_chains(ssrc_observations);
   std::vector<LiveSession> sessions;
   std::vector<std::unique_ptr<LiveStream>> owned;
   int next_session = 0;
@@ -584,6 +601,14 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
       }
     }
     if (!stream) {
+      for (LiveStream* candidate : session->streams) {
+        if (same_handover(*candidate, parsed, ssrc_chains)) {
+          stream = candidate;
+          break;
+        }
+      }
+    }
+    if (!stream) {
       owned.push_back(std::make_unique<LiveStream>());
       stream = owned.back().get();
       stream->key = key;
@@ -593,6 +618,10 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
       stream->dst_port = udp->port_dst();
       stream->ssrc = rtp->ssrc();
       stream->payload_type = rtp->payload_type();
+      stream->canonical_ssrc = ssrc_chain_canonical(
+          ssrc_chains, ip->ip_address_src(), std::stoi(udp->port_src()),
+          ip->ip_address_dst(), std::stoi(udp->port_dst()),
+          rtp->payload_type(), rtp->ssrc());
       for (LiveStream* existing : session->streams) {
         if (same_endpoints(*existing, parsed) && existing->payload_type == stream->payload_type) {
           stream->distinguish_ssrc = true;
