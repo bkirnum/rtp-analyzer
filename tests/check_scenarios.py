@@ -28,6 +28,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+import pcap_helpers
 DATA = ROOT / "tests" / "data"
 GENERATOR = DATA / "generate_scenario.py"
 WRITER = DATA / "scenario_writer.py"
@@ -2460,36 +2462,6 @@ def process_both(tool, capture, keys, out):
     return document.get("streams") or [], csvs
 
 
-def rewrite_rtp(pcap_bytes, mutate):
-    """Rewrite classic-pcap RTP packets. mutate(ssrc, seq) returns the new seq or None to drop."""
-    data = bytearray(pcap_bytes)
-    if data[:4] != b"\xd4\xc3\xb2\xa1":
-        raise RuntimeError("regression capture is not a little-endian classic pcap")
-    out = bytearray(data[:24])
-    offset = 24
-    while offset + 16 <= len(data):
-        incl = struct.unpack_from("<I", data, offset + 8)[0]
-        frame = bytearray(data[offset + 16:offset + 16 + incl])
-        header = data[offset:offset + 16]
-        offset += 16 + incl
-        keep = True
-        if len(frame) >= 42 and frame[12:14] == b"\x08\x00":
-            ihl = (frame[14] & 0x0F) * 4
-            if frame[23] == 17 and len(frame) >= 14 + ihl + 8 + 12:
-                rtp_at = 14 + ihl + 8
-                if frame[rtp_at] >> 6 == 2:
-                    seq, _ts, ssrc = struct.unpack_from(">HII", frame, rtp_at + 2)
-                    new_seq = mutate(ssrc, seq)
-                    if new_seq is None:
-                        keep = False
-                    elif new_seq != seq:
-                        struct.pack_into(">H", frame, rtp_at + 2, new_seq & 0xFFFF)
-        if keep:
-            out.extend(header)
-            out.extend(frame)
-    return bytes(out)
-
-
 def check_ssrc_regressions(gen, tool):
     """Neighbouring simulcast sequences stay split; an SSRC handover stays one CSV."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -2526,7 +2498,7 @@ def check_ssrc_regressions(gen, tool):
         if len(change_keys) != 2:
             return fail("ssrc change detect keys: %s" % change_keys)
 
-        dropped = rewrite_rtp(changed["pcap"], lambda ssrc, seq: None if ssrc == 0x11010007 and seq == 1011 else seq)
+        dropped = pcap_helpers.rewrite_classic_pcap_rtp(changed["pcap"], lambda ssrc, seq: None if ssrc == 0x11010007 and seq == 1011 else seq)
         drop_path = root / "ssrc-gap.pcap"
         drop_path.write_bytes(dropped)
         _streams, csvs = process_both(tool, drop_path, change_keys, root / "gap")
@@ -2536,7 +2508,7 @@ def check_ssrc_regressions(gen, tool):
         if len(rows) != 23:
             return fail("SSRC change with a lost switch packet wrote %s rows" % len(rows))
 
-        restarted = rewrite_rtp(
+        restarted = pcap_helpers.rewrite_classic_pcap_rtp(
             changed["pcap"],
             lambda ssrc, seq: (40000 + (seq - 1012)) if ssrc == 0x11010008 else seq,
         )
