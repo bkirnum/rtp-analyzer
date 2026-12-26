@@ -222,6 +222,14 @@ function renderResults(documentResult) {
     addStat(list, "Drift", formatNumber(stream.drift_seconds, 6) + " s");
     addStat(list, "Average bitrate", formatNumber(stream.average_bitrate_kbps, 2) + " kbps");
     addStat(list, "Payload", String(stream.payload_bytes) + " bytes");
+    const dtmf = Array.isArray(stream.dtmf_events) ? stream.dtmf_events : [];
+    if (dtmf.length) {
+      const digits = dtmf.map((event) => {
+        const ms = stream.clock_rate ? Math.round(Number(event.duration) * 1000 / stream.clock_rate) : event.duration;
+        return event.digit + " (" + ms + " ms, volume " + event.volume + (event.end ? "" : ", open") + ")";
+      });
+      addStat(list, "DTMF", digits.join(", "));
+    }
     let player = null;
     if (stream.decode_status === "ok" && stream.wav_base64) {
       player = document.createElement("audio");

@@ -105,7 +105,7 @@ On a clear Opus CSV, a packet whose codec is not Opus (comfort noise, telephone-
 
 ## Telephone-event columns
 
-The audio header always ends with these six names. `rtp_process` appends the six values only on a telephone-event packet (RFC 4733, the layout still called RFC 2833 in the header). Ordinary audio rows stop after the bitrate, or after the Opus cells. The browser keeps the six names in the header so the Opus columns stay in the same place, and it does not append the six values.
+The audio header always ends with these six names. `rtp_process` and the browser append the six values only on a telephone-event packet (RFC 4733, the layout still called RFC 2833 in the header). Ordinary audio rows stop after the bitrate, or after the Opus cells. The six names stay in the header so the Opus columns stay in the same place.
 
 | Column | What is written on a telephone-event row |
 | --- | --- |
@@ -115,6 +115,8 @@ The audio header always ends with these six names. `rtp_process` appends the six
 | RFC2833 Event Volume | The 6-bit volume field, 0–63. |
 | Comfort Noise Level | Written as 0. A CN packet (RFC 3389) has a level, the low 7 bits of the first payload byte, negated. The six trailing columns are appended only on telephone-event packets, and a CN packet is a different codec, so that level is dropped. |
 | Abs Mean | Written as 0. |
+
+While a DTMF event is open, decoded audio is the dual-tone pair for that digit (events 0–15) at the packet volume, not a repeat of the previous speech frame. Duration grows with the event packets. End packets that repeat the final duration add no samples.
 
 ## Video columns
 
@@ -231,6 +233,7 @@ The browser process result is one object with `error` and `streams`. `rtp_proces
 | wav_name, wav_sample_rate, wav_channels, wav_base64 | The browser WAV, when decode succeeded. |
 | mitigation | Loss-mitigation report. See [Loss mitigation](#loss-mitigation). Absent only on a build from before this report existed. |
 | mitigation_csv | The per-loss table for this stream, including its header. The browser offers it as a separate download. |
+| dtmf_events | Detected DTMF digits on this stream. Each entry has `event` (0–15), `digit` (`0`–`9`, `*`, `#`, `A`–`D`), `volume` (0–63), `duration` in RTP timestamp units, and `end` when an end-of-event packet arrived. Repeated end packets update the same entry and do not start another digit. The browser lists these on the stream summary. Empty when the stream carried no telephone-event. |
 
 ## Loss mitigation
 

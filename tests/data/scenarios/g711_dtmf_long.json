@@ -1,0 +1,51 @@
+{
+  "name": "g711_dtmf_long",
+  "description": "PCMU, then one RFC 4733 digit 5 whose first update jumps the duration to 60000 samples, then PCMU again. 60000 samples is 120000 bytes, past the 100000-byte media buffer, so tone generation has to write in chunks. Three end packets repeat that duration with the E bit set and must not add more audio. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 11,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "PCMU",
+      "clock_rate": 8000,
+      "payload_type": 0,
+      "seq_start": 2000,
+      "formats": [
+        {
+          "payload_type": 101,
+          "codec": "telephone-event",
+          "clock_rate": 8000,
+          "fmtp": "0-15"
+        }
+      ],
+      "segments": [
+        {
+          "count": 4,
+          "ptime_us": 20000,
+          "timestamp_step": 160,
+          "payload_bytes": 160,
+          "payload": "opaque"
+        },
+        {
+          "type": "telephone-event",
+          "event": 5,
+          "volume": 10,
+          "updates": 1,
+          "end_repeats": 3,
+          "ptime_us": 20000,
+          "timestamp_step": 60000,
+          "payload_type": 101
+        },
+        {
+          "count": 4,
+          "ptime_us": 20000,
+          "timestamp_step": 160,
+          "payload_bytes": 160,
+          "payload": "opaque"
+        }
+      ]
+    }
+  ]
+}

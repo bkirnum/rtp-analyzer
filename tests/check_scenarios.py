@@ -16,10 +16,12 @@ With rtp_detect.js, the WebAssembly detect build has to report the same detect m
 """
 
 import ast
+import base64
 import contextlib
 import importlib.util
 import io
 import json
+import math
 import struct
 import subprocess
 import sys
@@ -1732,6 +1734,9 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         status = check_process_metrics(name, committed["process"], capture, tool)
         if status:
             return status
+        status = check_dtmf_audio(name, document, capture, tool)
+        if status:
+            return status
         if name == "vp8_simulcast":
             status = check_simulcast_csv(name, capture, tool, committed)
             if status:
@@ -2596,6 +2601,142 @@ def check_simulcast_csv(name, capture, tool, committed):
             ssrcs = {line.split(",")[ssrc_at].strip() for line in lines[1:]}
             if len(ssrcs) != 1:
                 return fail("%s %s mixed SSRCs %s" % (name, path.name, ", ".join(sorted(ssrcs))))
+    return 0
+
+
+def goertzel_power(samples, freq, rate):
+    omega = 2.0 * math.pi * freq / rate
+    coeff = 2.0 * math.cos(omega)
+    s1 = 0.0
+    s2 = 0.0
+    for sample in samples:
+        s0 = sample + coeff * s1 - s2
+        s2 = s1
+        s1 = s0
+    return s1 * s1 + s2 * s2 - coeff * s1 * s2
+
+
+def pcm_samples(blob):
+    if len(blob) < 2 or len(blob) % 2:
+        return None
+    count = len(blob) // 2
+    return list(struct.unpack("<" + "h" * count, blob))
+
+
+def telephone_segments(document):
+    found = []
+    for stream in document.get("streams", []):
+        for segment in stream.get("segments", []):
+            if segment.get("type") == "telephone-event":
+                found.append((stream, segment))
+    return found
+
+
+def check_tone_window(name, samples, start, duration, previous):
+    if start < 0 or start + duration > len(samples):
+        return fail("%s PCM is %s samples, tone window %s+%s is outside it" % (name, len(samples), start, duration))
+    tone = samples[start:start + duration]
+    if previous and tone == (previous * ((duration // len(previous)) + 1))[:duration]:
+        return fail("%s DTMF region repeats the previous speech frame" % name)
+    # Digit 5 is 770 Hz and 1336 Hz. A 40 ms window is enough for those peaks.
+    window = tone[: min(len(tone), 320)]
+    low = goertzel_power(window, 770, 8000)
+    high = goertzel_power(window, 1336, 8000)
+    other = goertzel_power(window, 697, 8000)
+    if not (low > other * 8 and high > other * 8):
+        return fail("%s DTMF region is missing the digit 5 tones" % name)
+    return 0
+
+
+def check_dtmf_audio(name, document, capture, tool):
+    """Synthesized DTMF is a dual tone, and repeated end packets do not lengthen it."""
+    segments = telephone_segments(document)
+    if not segments:
+        return 0
+    stream_json = Path(tool).with_name("stream_json")
+    rtp_process = Path(tool).with_name("rtp_process")
+    if not stream_json.is_file() or not rtp_process.is_file():
+        return fail("%s needs stream_json and rtp_process next to %s" % (name, tool))
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    keys = list(manifest["scenarios"][name]["keys"].values())
+    with tempfile.TemporaryDirectory() as tmp:
+        selection = Path(tmp) / "select.json"
+        selection.write_text(json.dumps({"streams": [{"key": key} for key in keys]}), encoding="utf-8")
+        result = subprocess.run(
+            [str(stream_json), str(capture), str(selection)],
+            check=False, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            return fail("%s stream_json failed: %s" % (name, result.stderr or result.stdout))
+        payload = json.loads(result.stdout)
+        if payload.get("error"):
+            return fail("%s stream_json: %s" % (name, payload["error"]))
+        streams = payload.get("streams") or []
+        if len(streams) != 1:
+            return fail("%s DTMF process stream count is %s" % (name, len(streams)))
+        processed = streams[0]
+        events = processed.get("dtmf_events")
+        if not isinstance(events, list) or len(events) != len(segments):
+            return fail("%s dtmf_events is %r" % (name, events))
+        media = base64.b64decode(processed.get("media_base64") or "")
+        samples = pcm_samples(media)
+        if samples is None:
+            return fail("%s browser PCM is missing" % name)
+        csv_text = processed.get("csv") or ""
+        speech_before = 0
+        for stream, segment in segments:
+            want_duration = segment["updates"] * segment["timestamp_step"]
+            # Speech packets before this event, counting earlier segments only.
+            speech_before = 0
+            for earlier in stream["segments"]:
+                if earlier is segment:
+                    break
+                if earlier.get("type", "media") == "media":
+                    speech_before += earlier["count"] * (earlier["payload_bytes"])
+            event = events[segments.index((stream, segment))]
+            if event.get("event") != segment["event"] or event.get("duration") != want_duration or not event.get("end"):
+                return fail("%s DTMF event is %r, want event %s duration %s ended" % (name, event, segment["event"], want_duration))
+            if event.get("volume") != segment["volume"]:
+                return fail("%s DTMF volume is %r" % (name, event.get("volume")))
+            previous = samples[speech_before - 160:speech_before] if speech_before >= 160 else []
+            status = check_tone_window(name, samples, speech_before, want_duration, previous)
+            if status:
+                return status
+            if "DTMF 5" not in csv_text or ",1,%s,%s," % (want_duration, segment["volume"]) not in csv_text:
+                return fail("%s CSV does not show the ended DTMF event" % name)
+        out = Path(tmp) / "native"
+        native = subprocess.run(
+            [str(rtp_process), "--select", str(selection), str(capture), "-o", str(out)],
+            check=False, capture_output=True, text=True,
+        )
+        if native.returncode != 0:
+            return fail("%s rtp_process failed: %s" % (name, native.stderr or native.stdout))
+        pcms = list(out.glob("*.pcm"))
+        if len(pcms) != 1:
+            return fail("%s rtp_process wrote %s PCM files" % (name, len(pcms)))
+        native_samples = pcm_samples(pcms[0].read_bytes())
+        if native_samples is None:
+            return fail("%s native PCM is missing" % name)
+        speech_before = 0
+        for stream, segment in segments:
+            for earlier in stream["segments"]:
+                if earlier is segment:
+                    break
+                if earlier.get("type", "media") == "media":
+                    speech_before += earlier["count"] * earlier["payload_bytes"]
+            want_duration = segment["updates"] * segment["timestamp_step"]
+            previous = native_samples[speech_before - 160:speech_before] if speech_before >= 160 else []
+            status = check_tone_window(name + " native", native_samples, speech_before, want_duration, previous)
+            if status:
+                return status
+            # End repeats must not extend the tone into the speech that follows.
+            after = speech_before + want_duration
+            if after + 160 <= len(native_samples):
+                tail = native_samples[after:after + 160]
+                low = goertzel_power(tail, 770, 8000)
+                other = goertzel_power(tail, 697, 8000)
+                if low > other * 8 and goertzel_power(tail, 1336, 8000) > other * 8:
+                    return fail("%s tone continues after the event duration" % name)
     return 0
 
 

@@ -95,6 +95,15 @@
         "audio": [18190, 18192]
       }
     },
+    "g711_dtmf_long": {
+      "path": "g711-dtmf-long.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.97:18640|198.51.100.107:18642|0x0d7f0102"
+      },
+      "ports": {
+        "audio": [18640, 18642]
+      }
+    },
     "vp8_clean": {
       "path": "vp8-clean.pcap",
       "keys": {
