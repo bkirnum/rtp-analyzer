@@ -317,7 +317,7 @@ unsigned telephone_clock_rate(const std::string& codec) {
 }
 
 void append_telephone_csv(LiveStream& stream, const telephone_event_fields& event) {
-  char label[48];
+  char label[80];
   telephone_event_label(event.event, label, sizeof(label));
   std::ostringstream extra;
   extra << "\"" << label << "\"," << (event.end ? 1 : 0) << "," << event.duration << ","
@@ -350,7 +350,9 @@ void append_telephone_audio(LiveStream& stream, const std::shared_ptr<packet>& p
   append_telephone_csv(stream, event);
 
   const unsigned timestamp = rtp->timestamp();
-  const bool new_event = !stream.tone_active || rtp->marker() || timestamp != stream.tone_timestamp ||
+  // A retransmitted first packet still has the marker bit. Restart only on a
+  // new timestamp or a new event code.
+  const bool new_event = !stream.tone_active || timestamp != stream.tone_timestamp ||
                          event.event != stream.tone_event;
   note_dtmf_event(stream, event, new_event);
   if (new_event) {
@@ -368,7 +370,7 @@ void append_telephone_audio(LiveStream& stream, const std::shared_ptr<packet>& p
 
   unsigned delta = 0;
   if (event.duration > stream.tone_duration_prev) delta = event.duration - stream.tone_duration_prev;
-  stream.tone_duration_prev = event.duration;
+  if (event.duration > stream.tone_duration_prev) stream.tone_duration_prev = event.duration;
   if (delta == 0 || event.event > 15 || stream.resolved.media_kind != "audio") {
     stream.rtp_samples_last = 0;
     stream.samples_prev = 0;

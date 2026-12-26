@@ -1737,6 +1737,10 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         status = check_dtmf_audio(name, document, capture, tool)
         if status:
             return status
+        if name == "g711_dtmf":
+            status = check_dtmf_regressions(capture, tool)
+            if status:
+                return status
         if name == "vp8_simulcast":
             status = check_simulcast_csv(name, capture, tool, committed)
             if status:
@@ -2737,6 +2741,121 @@ def check_dtmf_audio(name, document, capture, tool):
                 other = goertzel_power(tail, 697, 8000)
                 if low > other * 8 and goertzel_power(tail, 1336, 8000) > other * 8:
                     return fail("%s tone continues after the event duration" % name)
+    return 0
+
+
+def pcap_records(blob):
+    records = []
+    offset = 24
+    while offset + 16 <= len(blob):
+        header = blob[offset:offset + 16]
+        included = struct.unpack_from("<I", header, 8)[0]
+        offset += 16
+        records.append((header, blob[offset:offset + included]))
+        offset += included
+    return blob[:24], records
+
+
+def rtp_payload_type(frame):
+    if len(frame) < 42 or frame[12:14] != b"\x08\x00":
+        return None
+    ihl = (frame[14] & 0x0F) * 4
+    udp = frame[14 + ihl:]
+    if len(udp) < 20:
+        return None
+    payload = udp[8:]
+    if len(payload) < 12 or (payload[0] & 0xC0) != 0x80:
+        return None
+    return payload[1] & 0x7F
+
+
+def rebuild_pcap(header, records):
+    return header + b"".join(item + frame for item, frame in records)
+
+
+def process_pcm_samples(tool, capture_bytes, key):
+    stream_json = Path(tool).with_name("stream_json")
+    rtp_process = Path(tool).with_name("rtp_process")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        capture = root / "case.pcap"
+        capture.write_bytes(capture_bytes)
+        selection = root / "select.json"
+        selection.write_text(json.dumps({"streams": [{"key": key}]}), encoding="utf-8")
+        browser = subprocess.run(
+            [str(stream_json), str(capture), str(selection)],
+            check=False, capture_output=True, text=True,
+        )
+        if browser.returncode != 0:
+            raise RuntimeError(browser.stderr or browser.stdout or "stream_json failed")
+        document = json.loads(browser.stdout)
+        media = base64.b64decode(document["streams"][0].get("media_base64") or "")
+        out = root / "native"
+        native = subprocess.run(
+            [str(rtp_process), "--select", str(selection), str(capture), "-o", str(out)],
+            check=False, capture_output=True, text=True,
+        )
+        if native.returncode != 0:
+            raise RuntimeError(native.stderr or native.stdout or "rtp_process failed")
+        pcms = list(out.glob("*.pcm"))
+        native_media = pcms[0].read_bytes() if pcms else b""
+        return len(media) // 2, len(native_media) // 2, document["streams"][0].get("dtmf_events") or []
+
+
+def check_dtmf_regressions(capture, tool):
+    """Leading digits, a shorter duration, and a repeated marker packet."""
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    key = manifest["scenarios"]["g711_dtmf"]["keys"]["audio"]
+    blob = Path(capture).read_bytes()
+    header, records = pcap_records(blob)
+
+    seen_event = False
+    leading = []
+    for item, frame in records:
+        pt = rtp_payload_type(frame)
+        if pt == 101:
+            seen_event = True
+        if pt == 0 and not seen_event:
+            continue
+        leading.append((item, frame))
+    browser, native, _events = process_pcm_samples(tool, rebuild_pcap(header, leading), key)
+    if browser != 1920 or native != 1920:
+        return fail("g711_dtmf without leading speech: browser %s native %s samples, want 1920" % (browser, native))
+
+    only_events = [(item, frame) for item, frame in records if rtp_payload_type(frame) in (None, 101)]
+    browser, native, _events = process_pcm_samples(tool, rebuild_pcap(header, only_events), key)
+    if browser != 640 or native != 640:
+        return fail("g711_dtmf digits only: browser %s native %s samples, want 640" % (browser, native))
+
+    rewound = []
+    updates = 0
+    for item, frame in records:
+        if rtp_payload_type(frame) == 101:
+            updates += 1
+            if updates == 3:
+                frame = bytearray(frame)
+                # RTP payload starts after Ethernet, IPv4, UDP, and the 12-byte RTP header.
+                ihl = (frame[14] & 0x0F) * 4
+                duration_at = 14 + ihl + 8 + 12 + 2
+                frame[duration_at:duration_at + 2] = struct.pack(">H", 160)
+                frame = bytes(frame)
+        rewound.append((item, frame))
+    browser, native, _events = process_pcm_samples(tool, rebuild_pcap(header, rewound), key)
+    if browser != 3200 or native != 3200:
+        return fail("g711_dtmf shorter duration rewound the tone: browser %s native %s samples, want 3200" % (browser, native))
+
+    duplicated = []
+    inserted = False
+    for item, frame in records:
+        duplicated.append((item, frame))
+        if not inserted and rtp_payload_type(frame) == 101:
+            duplicated.append((item, frame))
+            inserted = True
+    browser, native, events = process_pcm_samples(tool, rebuild_pcap(header, duplicated), key)
+    if browser != 3200 or native != 3200:
+        return fail("g711_dtmf repeated marker packet: browser %s native %s samples, want 3200" % (browser, native))
+    if len(events) != 1:
+        return fail("g711_dtmf repeated marker packet reported %s DTMF events" % len(events))
     return 0
 
 

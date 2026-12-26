@@ -65,6 +65,8 @@ int main() {
   char label[48];
   telephone_event_label(5, label, sizeof(label));
   if (std::string(label) != "(5)  DTMF 5") return fail("DTMF label does not match the CSV text");
+  telephone_event_label(36, label, sizeof(label));
+  if (std::string(label) != "(36) Fax CNG            ") return fail("fax label does not match the native CSV text");
 
   tone_generator tone;
   if (!tone.initialize(770, 1336, 10, 10, 8000)) return fail("tone initialize failed");

@@ -723,6 +723,17 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
     //}
     else if (std::string::npos != codec.find("telephone-event")) {
       /*TBD*/ is_tone_event = true;
+      // Speech normally opens the PCM file. A stream that starts on a digit
+      // has no decoder yet, so open the same 16-bit file here.
+      if (container_audio_ == nullptr && filename_media_.empty() && !global_options_.disable_media_generation && !is_encrypted_) {
+        filename_media_ = filename_base_ + ".telephone-event-" + std::to_string(sample_rate_) + "-" + std::to_string(channels_) + ".i16lin.pcm";
+        if (global_options_.enable_wav) {
+          filename_media_ += ".wav";
+          container_audio_ = new ContainerWAVWriter(output_path_.string() + filename_media_, WAV_AUDIO_FORMAT_PCM, 16, sample_rate_);
+        } else {
+          container_audio_ = new container_audio(output_path_.string() + filename_media_, std::ios_base::out | std::ios_base::binary);
+        }
+      }
     }
     else if (std::string::npos != codec.find("speex")) {
       if (NULL == media_extractor_audio_) media_extractor_audio_ = new CSpeexObj(packet, codec, map_media_type_payload_type_options_[media_type_][payload_type]);
@@ -890,8 +901,10 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
          // A new event starts on the marker bit, a new timestamp, or a new event code.
          // Repeated end packets keep the same duration, so they add no samples.
          const unsigned tone_timestamp = packet->realtime_transport_protocol()->timestamp();
-         const bool new_event = !rfc2833_active_ || packet->realtime_transport_protocol()->marker() ||
-                                tone_timestamp != rfc2833_timestamp_ || rfc2833_.event != rfc2833_event_active_;
+         // A retransmitted first packet still has the marker bit. Restart only
+         // when this is a new timestamp or a new event code.
+         const bool new_event = !rfc2833_active_ || tone_timestamp != rfc2833_timestamp_ ||
+                                rfc2833_.event != rfc2833_event_active_;
          if (new_event)
          {
             rfc2833_duration_prev_ = 0;
@@ -959,7 +972,7 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
             }
          }
          samples_prev_ = tone_samples;
-         rfc2833_duration_prev_ = rfc2833_.duration;
+         if (rfc2833_.duration > rfc2833_duration_prev_) rfc2833_duration_prev_ = rfc2833_.duration;
          }
          //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
    }
@@ -1601,8 +1614,9 @@ void session::insert(class std::shared_ptr<packet> packet, double network_time, 
          }
       }
    }
-   //Can't create a new media stream when first packet is comfort noise or a telephone-event.
-   if ((std::string::npos != codec.find("CN")) || (std::string::npos != codec.find("telephone-event"))) return;
+   // Comfort noise alone does not start a stream. A telephone-event can: the
+   // digit may arrive before the first speech packet.
+   if (std::string::npos != codec.find("CN")) return;
    //If we did not find a corresponding media stream create a new one.
    media_stream* media_stream = new class media_stream(packet, map_port_payload_type_codec_, map_media_type_payload_type_options_, id_, media_type, port_encrypted(get_port(media_type)), output_path_);
    if (NULL == media_stream) return;
