@@ -113,8 +113,15 @@ add_executable(stream_json
   selection.cpp
   stream_stats.cpp
   audio_decode.cpp
+  audio_utils.cpp
   mitigation.cpp
 )
+
+add_executable(tone_generator_test
+  "${CMAKE_CURRENT_SOURCE_DIR}/../tests/tone_generator_test.cpp"
+  audio_utils.cpp
+)
+target_include_directories(tone_generator_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(stream_json PRIVATE
   rtp_detect_core
   PkgConfig::AVCODEC
@@ -193,6 +200,10 @@ add_test(
 add_test(
   NAME packet_parsing
   COMMAND "$<TARGET_FILE:packet_test>"
+)
+add_test(
+  NAME tone_generator
+  COMMAND "$<TARGET_FILE:tone_generator_test>"
 )
 add_test(
   NAME sdp_parse

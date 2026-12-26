@@ -216,6 +216,9 @@ private:
     unsigned  duration;
    } rfc2833_;
   unsigned rfc2833_duration_prev_;
+  bool rfc2833_active_ = false;
+  unsigned rfc2833_timestamp_ = 0;
+  unsigned rfc2833_event_active_ = 0;
 
 protected:
   tone_generator tone_generator_;

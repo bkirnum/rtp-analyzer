@@ -13,6 +13,14 @@
 // CG711Obj. Audio streams also produce a WAV: G.711 from those tables, other
 // audio from the slim LGPL FFmpeg build linked into the WebAssembly module.
 
+struct DtmfEvent {
+  unsigned event = 0;
+  std::string digit;
+  unsigned volume = 0;
+  unsigned duration = 0;
+  bool end = false;
+};
+
 struct StreamSummary {
   std::string key;
   std::string codec;
@@ -47,6 +55,7 @@ struct StreamSummary {
   int wav_sample_rate = 0;
   int wav_channels = 0;
   MitigationReport mitigation;
+  std::vector<DtmfEvent> dtmf_events;
 };
 
 struct MemoryProcessResult {

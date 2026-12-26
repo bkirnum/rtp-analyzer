@@ -723,6 +723,17 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
     //}
     else if (std::string::npos != codec.find("telephone-event")) {
       /*TBD*/ is_tone_event = true;
+      // Speech normally opens the PCM file. A stream that starts on a digit
+      // has no decoder yet, so open the same 16-bit file here.
+      if (container_audio_ == nullptr && filename_media_.empty() && !global_options_.disable_media_generation && !is_encrypted_) {
+        filename_media_ = filename_base_ + ".telephone-event-" + std::to_string(sample_rate_) + "-" + std::to_string(channels_) + ".i16lin.pcm";
+        if (global_options_.enable_wav) {
+          filename_media_ += ".wav";
+          container_audio_ = new ContainerWAVWriter(output_path_.string() + filename_media_, WAV_AUDIO_FORMAT_PCM, 16, sample_rate_);
+        } else {
+          container_audio_ = new container_audio(output_path_.string() + filename_media_, std::ios_base::out | std::ios_base::binary);
+        }
+      }
     }
     else if (std::string::npos != codec.find("speex")) {
       if (NULL == media_extractor_audio_) media_extractor_audio_ = new CSpeexObj(packet, codec, map_media_type_payload_type_options_[media_type_][payload_type]);
@@ -861,7 +872,20 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
       }
 #endif
          // For now only handle the last digit and ignore the redundant ones.
-         rfc2833_.event = RFC3833_EVENT(packet->realtime_transport_protocol()->payload() + offset + red_digit_offset);
+         const uint8_t* tone_payload = packet->realtime_transport_protocol()->payload();
+         const int tone_size = packet->realtime_transport_protocol()->payload_size();
+         telephone_event_fields parsed;
+         if (!parse_telephone_event(tone_payload ? tone_payload + offset + red_digit_offset : nullptr,
+                                    tone_size - static_cast<int>(offset + red_digit_offset), parsed))
+         {
+            rfc2833_.event = 0;
+            rfc2833_.end = false;
+            rfc2833_.level = 0;
+            rfc2833_.duration = 0;
+         }
+         else
+         {
+         rfc2833_.event = parsed.event;
          if (rfc2833_event_info.end() != rfc2833_event_info.find(rfc2833_.event))
          {
             oss_rfc2833_event_info << "(" << (int)rfc2833_.event << ") " << rfc2833_event_info.at(rfc2833_.event);
@@ -870,68 +894,68 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
          {
             oss_rfc2833_event_info << "Unknown Event " << rfc2833_.event;
          }
-         rfc2833_.end = RFC3833_EBIT(packet->realtime_transport_protocol()->payload() + offset + red_digit_offset);
-         rfc2833_.level = RFC3833_VOLUME(packet->realtime_transport_protocol()->payload() + offset + red_digit_offset);
-         rfc2833_.duration = RFC3833_DURATION(packet->realtime_transport_protocol()->payload() + offset + red_digit_offset);
+         rfc2833_.end = parsed.end;
+         rfc2833_.level = parsed.volume;
+         rfc2833_.duration = parsed.duration;
          //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-         // Handle RFC2833 Events, Marker bit set AND New RTP Timestamp indicates start of new sequence
-         if (packet->realtime_transport_protocol()->marker() && (rtp_timestamp_delta_ || (rtp_packet_count_ == 1) || ((rtp_packet_count_ > 1)))) //TBD && (payload_type_prev_ != global_options_.m_ucPayloadType_RFC2833))))
+         // A new event starts on the marker bit, a new timestamp, or a new event code.
+         // Repeated end packets keep the same duration, so they add no samples.
+         const unsigned tone_timestamp = packet->realtime_transport_protocol()->timestamp();
+         // A retransmitted first packet still has the marker bit. Restart only
+         // when this is a new timestamp or a new event code.
+         const bool new_event = !rfc2833_active_ || tone_timestamp != rfc2833_timestamp_ ||
+                                rfc2833_.event != rfc2833_event_active_;
+         if (new_event)
          {
             rfc2833_duration_prev_ = 0;
-            if (dtmf_event_name_map.end() != dtmf_event_name_map.find(rfc2833_.event))
+            rfc2833_active_ = true;
+            rfc2833_timestamp_ = tone_timestamp;
+            rfc2833_event_active_ = rfc2833_.event;
+            double frequency1 = 0;
+            double frequency2 = 0;
+            if (dtmf_frequencies(rfc2833_.event, frequency1, frequency2))
             {
-               double frequency1 = dtmf_frequency_map.at(dtmf_event_name_map.at(rfc2833_.event)).first;
-               double frequency2 = dtmf_frequency_map.at(dtmf_event_name_map.at(rfc2833_.event)).second;
                tone_generator_.initialize(frequency1, frequency2, rfc2833_.level, rfc2833_.level, sample_rate_);
             }
          }
+         unsigned tone_samples = 0;
+         if (rfc2833_.duration > rfc2833_duration_prev_)
+         {
+            tone_samples = rfc2833_.duration - rfc2833_duration_prev_;
+         }
          if (global_options_.enable_tone_generation)
          {
-            if (rfc2833_.duration >= rfc2833_duration_prev_)
+            if (tone_samples > 0 && rfc2833_.event <= 15 && container_audio_ != nullptr)
             {
-               if ((rfc2833_.duration - rfc2833_duration_prev_) < PAYLOAD_BUFFER_MAX_SIZE)
+               // media_buffer_ is 100000 bytes. Generate mono chunks that fit, then
+               // interleave. A duration jump can be up to 65535 samples.
+               const unsigned channels = channels_ > 0 ? static_cast<unsigned>(channels_) : 1u;
+               const unsigned max_chunk = static_cast<unsigned>(sizeof(media_buffer_) / sizeof(int16_t));
+               unsigned remaining = tone_samples;
+               while (remaining > 0)
                {
-                  if ((rfc2833_.event >= 0) && (rfc2833_.event <= 15))
+                  const unsigned chunk = remaining < max_chunk ? remaining : max_chunk;
+                  int16_t* mono = reinterpret_cast<int16_t*>(media_buffer_);
+                  tone_generator_.get(chunk, mono);
+                  const uint8_t* out = media_buffer_;
+                  unsigned bytes = chunk * static_cast<unsigned>(sizeof(int16_t));
+                  if (channels > 1)
                   {
-                     uint8_t* buffer;
-                     int samples = (rfc2833_.duration - rfc2833_duration_prev_);
-
-                     if (sample_rate_ != 8000)
-                     {
-                        if ((channels_ * samples * sizeof(short)) > temp_buffer_.size()) temp_buffer_.resize((channels_ * samples * sizeof(short)));
-                        buffer = &temp_buffer_[0];
-                     }
-                     else
-                     {
-                        buffer = &media_buffer_[media_buffer_offset];
-                     }
-                     //if (((channels_ * samples * sizeof(short)) > media_buffer_.size()) || (samples < 0))
-                     //{
-                     //   return;
-                     //}
-                     tone_generator_.get(samples, reinterpret_cast<int16_t*>(buffer));
-                     if (channels_ > 1)
-                     {
-                        mono_to_stereo_interleaved_16s((int16_t*)buffer, (int16_t*)&temp_buffer_[0], samples);
-                        buffer = &temp_buffer_[0];
-                     }
-                     if ((NULL != container_audio_) && (samples > 0))
-                     {
-                        container_audio_->WriteData(buffer, (channels_ * samples * sizeof(short)));
-                     }
+                     temp_buffer_.resize(static_cast<size_t>(channels) * chunk * sizeof(int16_t));
+                     mono_to_stereo_interleaved_16s(mono, reinterpret_cast<int16_t*>(temp_buffer_.data()), chunk);
+                     out = temp_buffer_.data();
+                     bytes = channels * chunk * static_cast<unsigned>(sizeof(int16_t));
                   }
+                  container_audio_->WriteData(out, bytes);
+                  remaining -= chunk;
                }
-            }
-            else
-            {
-               //????
             }
          }
          else
          {
-            if (rfc2833_.duration >= rfc2833_duration_prev_)
+            if (tone_samples > 0)
             {
-               silence_size = rfc2833_.duration - rfc2833_duration_prev_;
+               silence_size = tone_samples;
                silence_size = (silence_size > global_options_.silence_padding_limit) ? global_options_.silence_padding_limit : silence_size;
                /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
                // Limit the amount of silence.
@@ -942,18 +966,14 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
                if (global_options_.enable_silence_padding && (silence_size > 0))
                {
                   silence_size *= 2; //Linear size in bytes
-                  //vector<uint8_t> silence_vector(silence_size, 0);
-                  //media_buffer_.insert(media_buffer_.end(), silence_vector.begin(), silence_vector.end());
+                  if (silence_size > sizeof(media_buffer_)) silence_size = sizeof(media_buffer_);
                   memset(media_buffer_, 0, silence_size);
                }
             }
-            else
-            {
-               //????
-            }
          }
-         samples_prev_ = rfc2833_.duration - rfc2833_duration_prev_;  // Use the latest value not the delta, tells us the running total of samples processed for this RFC-2833 sequence.
-         rfc2833_duration_prev_ = rfc2833_.duration;
+         samples_prev_ = tone_samples;
+         if (rfc2833_.duration > rfc2833_duration_prev_) rfc2833_duration_prev_ = rfc2833_.duration;
+         }
          //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
    }
       else
@@ -962,6 +982,8 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
          rfc2833_.end = false;
          rfc2833_.level = 0;
          rfc2833_.duration = 0;
+         rfc2833_active_ = false;
+         rfc2833_duration_prev_ = 0;
       }
       if (!is_tone_event && !is_comfort_noise && media_extractor_audio_ != nullptr)
       {
@@ -1592,8 +1614,9 @@ void session::insert(class std::shared_ptr<packet> packet, double network_time, 
          }
       }
    }
-   //Can't create a new media stream when first packet is comfort noise or a telephone-event.
-   if ((std::string::npos != codec.find("CN")) || (std::string::npos != codec.find("telephone-event"))) return;
+   // Comfort noise alone does not start a stream. A telephone-event can: the
+   // digit may arrive before the first speech packet.
+   if (std::string::npos != codec.find("CN")) return;
    //If we did not find a corresponding media stream create a new one.
    media_stream* media_stream = new class media_stream(packet, map_port_payload_type_codec_, map_media_type_payload_type_options_, id_, media_type, port_encrypted(get_port(media_type)), output_path_);
    if (NULL == media_stream) return;

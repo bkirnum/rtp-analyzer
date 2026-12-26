@@ -6,6 +6,7 @@
 #include "ssrc_chain.hpp"
 #include "rtpmap.hpp"
 #include "Packet.h"
+#include "audio_utils.h"
 #include "g711_tables.hpp"
 #include "opus_toc.hpp"
 #include "pcap_file.hpp"
@@ -14,7 +15,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <vector>
 #include <iomanip>
 #include <map>
 #include <memory>
@@ -75,6 +78,11 @@ struct LiveStream {
   double rfc3550_jitter = 0;
   bool saw_delta = false;
   bool opus_toc_columns = false;
+  tone_generator tone;
+  bool tone_active = false;
+  unsigned tone_timestamp = 0;
+  unsigned tone_event = 0;
+  unsigned tone_duration_prev = 0;
   std::string csv;
   std::vector<uint8_t> media;
   size_t media_pos = 0;
@@ -301,8 +309,101 @@ bool session_matches(const LiveSession& session, const std::shared_ptr<packet>& 
   return false;
 }
 
+unsigned telephone_clock_rate(const std::string& codec) {
+  const auto slash = codec.find('/');
+  if (slash == std::string::npos) return 8000;
+  const int rate = std::atoi(codec.c_str() + slash + 1);
+  return rate > 0 ? static_cast<unsigned>(rate) : 8000;
+}
+
+void append_telephone_csv(LiveStream& stream, const telephone_event_fields& event) {
+  char label[80];
+  telephone_event_label(event.event, label, sizeof(label));
+  std::ostringstream extra;
+  extra << "\"" << label << "\"," << (event.end ? 1 : 0) << "," << event.duration << ","
+        << static_cast<unsigned>(event.volume) << ",0,0";
+  stream.csv += extra.str();
+}
+
+void note_dtmf_event(LiveStream& stream, const telephone_event_fields& event, bool new_event) {
+  if (event.event > 15) return;
+  if (new_event || stream.summary.dtmf_events.empty()) {
+    DtmfEvent row;
+    row.event = event.event;
+    row.digit = dtmf_digit_name(event.event);
+    row.volume = event.volume;
+    row.duration = event.duration;
+    row.end = event.end;
+    stream.summary.dtmf_events.push_back(row);
+    return;
+  }
+  DtmfEvent& row = stream.summary.dtmf_events.back();
+  row.duration = event.duration;
+  row.volume = event.volume;
+  row.end = event.end || row.end;
+}
+
+void append_telephone_audio(LiveStream& stream, const std::shared_ptr<packet>& parsed, const std::string& packet_codec) {
+  auto rtp = parsed->realtime_transport_protocol();
+  telephone_event_fields event;
+  if (!parse_telephone_event(rtp->payload(), rtp->payload_size(), event)) return;
+  append_telephone_csv(stream, event);
+
+  const unsigned timestamp = rtp->timestamp();
+  // A retransmitted first packet still has the marker bit. Restart only on a
+  // new timestamp or a new event code.
+  const bool new_event = !stream.tone_active || timestamp != stream.tone_timestamp ||
+                         event.event != stream.tone_event;
+  note_dtmf_event(stream, event, new_event);
+  if (new_event) {
+    stream.tone_duration_prev = 0;
+    stream.tone_active = true;
+    stream.tone_timestamp = timestamp;
+    stream.tone_event = event.event;
+    double low = 0;
+    double high = 0;
+    if (dtmf_frequencies(event.event, low, high)) {
+      stream.tone.initialize(low, high, event.volume, event.volume,
+                             static_cast<size_t>(stream.resolved.sample_rate > 0 ? stream.resolved.sample_rate : 8000));
+    }
+  }
+
+  unsigned delta = 0;
+  if (event.duration > stream.tone_duration_prev) delta = event.duration - stream.tone_duration_prev;
+  if (event.duration > stream.tone_duration_prev) stream.tone_duration_prev = event.duration;
+  if (delta == 0 || event.event > 15 || stream.resolved.media_kind != "audio") {
+    stream.rtp_samples_last = 0;
+    stream.samples_prev = 0;
+    return;
+  }
+
+  const unsigned event_clock = telephone_clock_rate(packet_codec);
+  const int sample_rate = stream.resolved.sample_rate > 0 ? stream.resolved.sample_rate : 8000;
+  const unsigned samples = static_cast<unsigned>((static_cast<uint64_t>(delta) * static_cast<unsigned>(sample_rate) + event_clock / 2) / event_clock);
+  if (samples == 0) return;
+  std::vector<int16_t> mono(samples);
+  stream.tone.get(samples, mono.data());
+  const int channels = stream.resolved.channels > 0 ? stream.resolved.channels : 1;
+  std::vector<uint8_t> frame(static_cast<size_t>(samples) * static_cast<size_t>(channels) * 2u);
+  int16_t* out = reinterpret_cast<int16_t*>(frame.data());
+  if (channels == 1) {
+    std::memcpy(out, mono.data(), frame.size());
+  } else {
+    for (unsigned i = 0; i < samples; ++i) {
+      for (int ch = 0; ch < channels; ++ch) out[i * channels + ch] = mono[i];
+    }
+  }
+  size_t offset = stream.media_pos;
+  if (new_event && stream.rtp_time_normalized > 0) {
+    offset = static_cast<size_t>(stream.rtp_time_normalized * sample_rate + 0.5) * static_cast<size_t>(channels) * 2u;
+  }
+  append_pcm(stream.media, stream.media_pos, frame.data(), frame.size(), offset);
+  stream.rtp_samples_last = samples;
+  stream.samples_prev = samples;
+}
+
 void accept_packet(LiveStream& stream, const std::shared_ptr<packet>& parsed, double network_time, double absolute_time,
-                    bool include_in_decode, bool packet_is_opus) {
+                    bool include_in_decode, bool packet_is_opus, const std::string& packet_codec) {
   auto rtp = parsed->realtime_transport_protocol();
   const unsigned timestamp = rtp->timestamp();
   const uint16_t seq = rtp->seq_num();
@@ -343,7 +444,8 @@ void accept_packet(LiveStream& stream, const std::shared_ptr<packet>& parsed, do
       stream.csv += kOpusTocCsvEmpty;
     }
   }
-  stream.csv.push_back('\n');
+  const bool telephone = packet_codec.rfind("telephone-event/", 0) == 0;
+  if (!telephone) stream.csv.push_back('\n');
 
   const uint8_t* payload = rtp->payload();
   const int payload_size = rtp->payload_size();
@@ -384,6 +486,13 @@ void accept_packet(LiveStream& stream, const std::shared_ptr<packet>& parsed, do
       stream.samples_prev = opus_samples;
       stream.rtp_samples_last = opus_samples;
     }
+  }
+  if (telephone) {
+    append_telephone_audio(stream, parsed, packet_codec);
+    stream.csv.push_back('\n');
+  } else if (stream.tone_active) {
+    stream.tone_active = false;
+    stream.tone_duration_prev = 0;
   }
 
   stream.network_time_prev = network_time;
@@ -646,7 +755,7 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
       session->streams.push_back(stream);
     }
     accept_packet(*stream, parsed, view.timestamp_seconds - start_time, view.timestamp_seconds, include_in_decode,
-                  codec.find("opus") != std::string::npos);
+                  codec.find("opus") != std::string::npos, codec);
   }, read_error);
   if (!result.error.empty()) return result;
   if (!processed || !read_error.empty()) {
@@ -732,6 +841,18 @@ std::string process_result_json(const MemoryProcessResult& result) {
     out << ",\"wav_base64\":" << json_escape(base64_encode(stream.wav));
     out << ",\"mitigation\":" << mitigation_report_json(stream.mitigation);
     out << ",\"mitigation_csv\":" << json_escape(stream.mitigation.csv);
+    out << ",\"dtmf_events\":[";
+    for (size_t event_index = 0; event_index < stream.dtmf_events.size(); ++event_index) {
+      const DtmfEvent& event = stream.dtmf_events[event_index];
+      if (event_index) out << ",";
+      out << "{\"event\":" << event.event;
+      out << ",\"digit\":" << json_escape(event.digit);
+      out << ",\"volume\":" << event.volume;
+      out << ",\"duration\":" << event.duration;
+      out << ",\"end\":" << (event.end ? "true" : "false");
+      out << "}";
+    }
+    out << "]";
     out << "}";
   }
   out << "]}";
