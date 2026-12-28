@@ -145,3 +145,10 @@ inline std::string ssrc_chain_canonical(const std::map<std::string, std::string>
   if (found == chains.end()) return ssrc;
   return found->second;
 }
+
+inline std::string ssrc_chain_canonical(const std::map<std::string, std::string>& chains,
+                                        const SsrcObservation& observation) {
+  return ssrc_chain_canonical(chains, observation.src_ip, observation.src_port,
+                              observation.dst_ip, observation.dst_port,
+                              observation.payload_type, observation.ssrc);
+}

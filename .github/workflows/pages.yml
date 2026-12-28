@@ -94,6 +94,9 @@ jobs:
           EOF
           touch site/.nojekyll
 
+      - name: Verify Pages sample paths
+        run: python3 tests/check_pages_sample.py --site site
+
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

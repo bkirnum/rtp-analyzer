@@ -195,6 +195,32 @@ void telephone_event_label(unsigned event, char* out, size_t out_size) {
   std::snprintf(out, out_size, "Unknown Event %u", event);
 }
 
+telephone_event_step telephone_event_tracker::update(uint32_t rtp_timestamp,
+                                                     const telephone_event_fields& event) {
+  telephone_event_step step;
+  // A retransmitted first packet still has the marker bit. Restart only when
+  // inactive, or on a new RTP timestamp or event code.
+  step.new_event = !active_ || rtp_timestamp != timestamp_ || event.event != event_;
+  if (step.new_event) {
+    active_ = true;
+    timestamp_ = rtp_timestamp;
+    event_ = event.event;
+    duration_prev_ = 0;
+  }
+  if (event.duration > duration_prev_) {
+    step.duration_delta = event.duration - duration_prev_;
+    duration_prev_ = event.duration;
+  }
+  return step;
+}
+
+void telephone_event_tracker::reset() {
+  active_ = false;
+  timestamp_ = 0;
+  event_ = 0;
+  duration_prev_ = 0;
+}
+
 bool tone_generator::initialize(double frequency1, double frequency2, double level1, double level2, size_t sample_rate) {
   frequency1_ = frequency1;
   frequency2_ = frequency2;

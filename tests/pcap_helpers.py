@@ -11,6 +11,13 @@ import struct
 
 ETHERNET_IPV4 = bytes.fromhex("001122334455aabbccddeeff0800")
 PCAP_GLOBAL_HEADER = struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+PCAP_MAGICS = frozenset({
+    0xA1B2C3D4,
+    0xD4C3B2A1,
+    0xA1B23C4D,
+    0x4D3CB2A1,
+    0x0A0D0D0A,  # pcapng Section Header Block
+})
 DEFAULT_BASE_TS = 1_700_000_000
 DEFAULT_STEP_S = 0.02
 
@@ -104,37 +111,92 @@ def pcap_from_timed_frames_us(items):
     return PCAP_GLOBAL_HEADER + b"".join(pcap_packet_us(ts_us, frame) for ts_us, frame in items)
 
 
+def classic_pcap_records(pcap_bytes):
+    """Return `(global_header, [(record_header, frame), ...])` for a little-endian classic pcap."""
+    data = bytes(pcap_bytes)
+    if len(data) < 24 or data[:4] != PCAP_GLOBAL_HEADER[:4]:
+        raise RuntimeError("capture is not a little-endian classic pcap")
+    records = []
+    offset = 24
+    while offset + 16 <= len(data):
+        header = data[offset:offset + 16]
+        included = struct.unpack_from("<I", header, 8)[0]
+        offset += 16
+        records.append((header, data[offset:offset + included]))
+        offset += included
+    return data[:24], records
+
+
+def iter_classic_pcap_frames(pcap_bytes):
+    """Yield `(sec, usec, frame)` for each record in a little-endian classic pcap."""
+    _header, records = classic_pcap_records(pcap_bytes)
+    for record_header, frame in records:
+        sec, usec = struct.unpack_from("<II", record_header, 0)
+        yield sec, usec, frame
+
+
+def rebuild_classic_pcap(header, records):
+    """Reassemble a classic pcap from `classic_pcap_records()` output."""
+    return header + b"".join(item + frame for item, frame in records)
+
+
+def ipv4_udp_payload(frame):
+    """Return `(udp_segment, udp_payload)` for an Ethernet/IPv4/UDP frame, or `(None, None)`."""
+    if len(frame) < 42 or frame[12:14] != b"\x08\x00":
+        return None, None
+    ihl = (frame[14] & 0x0F) * 4
+    if len(frame) < 14 + ihl + 8 or frame[23] != 17:
+        return None, None
+    udp = frame[14 + ihl:]
+    if len(udp) < 8:
+        return None, None
+    udp_len = struct.unpack_from(">H", udp, 4)[0]
+    payload = udp[8:udp_len] if udp_len >= 8 else udp[8:]
+    return udp, payload
+
+
+def rtp_frame_offset(frame):
+    """Byte offset of the RTP v2 header in an Ethernet/IPv4/UDP frame, or None."""
+    if len(frame) < 42 or frame[12:14] != b"\x08\x00":
+        return None
+    ihl = (frame[14] & 0x0F) * 4
+    rtp_at = 14 + ihl + 8
+    if frame[23] != 17 or len(frame) < rtp_at + 12:
+        return None
+    if frame[rtp_at] >> 6 != 2:
+        return None
+    return rtp_at
+
+
+def rtp_payload_type(frame):
+    """RTP v2 payload type (0-127) in an Ethernet/IPv4/UDP frame, or None."""
+    rtp_at = rtp_frame_offset(frame)
+    if rtp_at is None:
+        return None
+    return frame[rtp_at + 1] & 0x7F
+
+
 def rewrite_classic_pcap_rtp(pcap_bytes, mutate):
     """Rewrite RTP sequence numbers in a little-endian classic pcap.
 
     mutate(ssrc, seq) returns the new sequence number, or None to drop the packet.
     """
-    data = bytearray(pcap_bytes)
-    if data[:4] != PCAP_GLOBAL_HEADER[:4]:
-        raise RuntimeError("capture is not a little-endian classic pcap")
-    out = bytearray(data[:24])
-    offset = 24
-    while offset + 16 <= len(data):
-        incl = struct.unpack_from("<I", data, offset + 8)[0]
-        frame = bytearray(data[offset + 16:offset + 16 + incl])
-        header = data[offset:offset + 16]
-        offset += 16 + incl
+    global_header, records = classic_pcap_records(pcap_bytes)
+    kept = []
+    for record_header, raw_frame in records:
+        frame = bytearray(raw_frame)
         keep = True
-        if len(frame) >= 42 and frame[12:14] == b"\x08\x00":
-            ihl = (frame[14] & 0x0F) * 4
-            if frame[23] == 17 and len(frame) >= 14 + ihl + 8 + 12:
-                rtp_at = 14 + ihl + 8
-                if frame[rtp_at] >> 6 == 2:
-                    seq, _ts, ssrc = struct.unpack_from(">HII", frame, rtp_at + 2)
-                    new_seq = mutate(ssrc, seq)
-                    if new_seq is None:
-                        keep = False
-                    elif new_seq != seq:
-                        struct.pack_into(">H", frame, rtp_at + 2, new_seq & 0xFFFF)
+        rtp_at = rtp_frame_offset(frame)
+        if rtp_at is not None:
+            seq, _ts, ssrc = struct.unpack_from(">HII", frame, rtp_at + 2)
+            new_seq = mutate(ssrc, seq)
+            if new_seq is None:
+                keep = False
+            elif new_seq != seq:
+                struct.pack_into(">H", frame, rtp_at + 2, new_seq & 0xFFFF)
         if keep:
-            out.extend(header)
-            out.extend(frame)
-    return bytes(out)
+            kept.append((record_header, bytes(frame)))
+    return rebuild_classic_pcap(global_header, kept)
 
 
 def pcap_from_frames(frames, *, start=DEFAULT_BASE_TS, step=DEFAULT_STEP_S):

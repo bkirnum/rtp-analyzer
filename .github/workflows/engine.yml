@@ -35,6 +35,9 @@ jobs:
           python3 tests/check_synthetic_call_manifest.py
           python3 tests/check_pcap_hygiene.py
           python3 tests/check_pcap_builders.py
+          python3 tests/check_telephone_event.py
+          python3 tests/check_ssrc_helpers.py
+          python3 tests/check_pages_sample.py
           python3 tests/check_enforcement_gaps.py
           python3 tests/check_timing_constants.py
           python3 tests/check_nack_loop.py

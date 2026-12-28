@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Python test pcap and packet builders live in tests/pcap_helpers.py.
+"""Python test pcap and packet builders and classic-pcap walkers live in tests/pcap_helpers.py.
 
 Test scripts used to each hand-roll Ethernet, IPv4, UDP, RTP, and classic pcap
-headers. Duplicated builders drift silently (for example, truncating instead of
-rounding microsecond timestamps). Import from tests/pcap_helpers.py instead.
+headers and record walkers. Duplicated builders and walkers drift silently
+(for example, truncating instead of rounding microsecond timestamps, or
+forgetting the IPv4 UDP protocol check). Import from tests/pcap_helpers.py
+instead.
 
 tests/data/scenario_writer.py is the dedicated seeded scenario writer used by
 tests/data/generate_scenario.py. tests/check_pcap_hygiene.py parses pcap files
 and checks magic numbers without writing captures.
 """
 
+import ast
 import re
 import sys
 from pathlib import Path
@@ -32,6 +35,12 @@ REQUIRED_HELPER_DEFS = (
     "def pcap_from_frames(",
     "def pcap_from_timed_frames(",
     "def pcap_from_timed_frames_us(",
+    "def classic_pcap_records(",
+    "def iter_classic_pcap_frames(",
+    "def rebuild_classic_pcap(",
+    "def ipv4_udp_payload(",
+    "def rtp_frame_offset(",
+    "def rtp_payload_type(",
 )
 
 PCAP_MAGIC_RE = re.compile(
@@ -41,6 +50,13 @@ PCAP_MAGIC_RE = re.compile(
 PCAP_HEADER_PACK_RE = re.compile(r"""["'][<>!=@]?IHH[iI]III["']""")
 IPV4_HEADER_PACK_RE = re.compile(r"""["']>?BBHHHBBH4s4s["']""")
 ETHERNET_LITERAL_RE = re.compile(r"(?i)001122334455aabbccddeeff0800")
+BANNED_WALKER_DEFS = {
+    "pcap_records",
+    "classic_pcap_records",
+    "iter_classic_pcap_frames",
+    "rtp_payload_type",
+    "rtp_frame_offset",
+}
 
 
 def fail(message):
@@ -60,6 +76,85 @@ def check_helper(root):
     if not PCAP_MAGIC_RE.search(text) or not PCAP_HEADER_PACK_RE.search(text):
         problems.append("%s must build PCAP_GLOBAL_HEADER" % HELPER)
     return problems
+
+
+def is_const_int(node, value):
+    return isinstance(node, ast.Constant) and type(node.value) is int and node.value == value
+
+
+def is_const_str(node, value):
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value == value
+
+
+def is_const_bytes(node, value):
+    return isinstance(node, ast.Constant) and isinstance(node.value, bytes) and node.value == value
+
+
+def is_unpack_from_call(node):
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Attribute) and func.attr == "unpack_from":
+        return True
+    if isinstance(func, ast.Name) and func.id == "unpack_from":
+        return True
+    return False
+
+
+def while_checks_record_header(node):
+    """True when a while test compares `<expr> + 16 <= len(...)` (classic-pcap record loop)."""
+    if not isinstance(node.test, ast.Compare):
+        return False
+    for side in [node.test.left, *node.test.comparators]:
+        if isinstance(side, ast.BinOp) and isinstance(side.op, ast.Add):
+            if is_const_int(side.left, 16) or is_const_int(side.right, 16):
+                return True
+    return False
+
+
+def scan_ast(text, relative):
+    hits = []
+    try:
+        tree = ast.parse(text, filename=relative)
+    except SyntaxError as error:
+        return ["%s:%s: syntax error: %s" % (relative, error.lineno or 1, error.msg)]
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name in BANNED_WALKER_DEFS:
+            hits.append(
+                "%s:%d: duplicate classic-pcap / RTP helper `def %s`. Import it from %s."
+                % (relative, node.lineno, node.name, HELPER)
+            )
+        if isinstance(node, ast.While) and while_checks_record_header(node):
+            hits.append(
+                "%s:%d: hand-rolled classic-pcap record loop (+ 16). "
+                "Use classic_pcap_records() or iter_classic_pcap_frames() from %s."
+                % (relative, node.lineno, HELPER)
+            )
+        if is_unpack_from_call(node) and node.args:
+            fmt = node.args[0]
+            if is_const_str(fmt, "<IIII") or is_const_str(fmt, ">IIII"):
+                hits.append(
+                    "%s:%d: raw classic-pcap record-header unpack (%r). Use %s."
+                    % (relative, node.lineno, fmt.value, HELPER)
+                )
+            elif (
+                (is_const_str(fmt, "<I") or is_const_str(fmt, ">I"))
+                and len(node.args) >= 3
+                and is_const_int(node.args[2], 8)
+            ):
+                hits.append(
+                    "%s:%d: raw classic-pcap incl_len unpack at offset 8. Use %s."
+                    % (relative, node.lineno, HELPER)
+                )
+        if isinstance(node, ast.Compare):
+            if any(is_const_bytes(part, b"\x08\x00") for part in [node.left, *node.comparators]):
+                hits.append(
+                    "%s:%d: hand-rolled Ethernet IPv4 EtherType check (b'\\x08\\x00'). "
+                    "Use ipv4_udp_payload() or rtp_payload_type() from %s."
+                    % (relative, node.lineno, HELPER)
+                )
+    return hits
 
 
 def scan_file(path, root):
@@ -85,6 +180,8 @@ def scan_file(path, root):
                 "%s:%d: hand-rolled Ethernet/IPv4 builder (%s). Use %s."
                 % (relative, number, line.strip(), HELPER)
             )
+    if not is_reader:
+        hits.extend(scan_ast(text, relative))
     return hits
 
 
@@ -103,7 +200,7 @@ def main() -> int:
         hits.extend(scan_file(path, root))
     if hits:
         return fail(
-            "Duplicate Python pcap/packet builders belong in %s.\n%s"
+            "Duplicate Python pcap/packet builders and classic-pcap walkers belong in %s.\n%s"
             % (HELPER, "\n".join(hits))
         )
     print("pcap builders ok")
