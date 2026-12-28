@@ -16,6 +16,8 @@ struct telephone_event_fields {
 };
 
 bool parse_telephone_event(const uint8_t* payload, int size, telephone_event_fields& out);
+// Duration is in the telephone-event clock. Output samples follow the playback rate.
+unsigned telephone_event_output_samples(unsigned duration_delta, unsigned event_clock, unsigned sample_rate);
 bool dtmf_frequencies(unsigned event, double& low_hz, double& high_hz);
 const char* dtmf_digit_name(unsigned event);
 // Same text rtp_process writes in the RFC2833 Event column, without CSV quotes.

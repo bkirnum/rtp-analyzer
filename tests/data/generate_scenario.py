@@ -1327,7 +1327,13 @@ def expand_segments(stream, rng):
             # The redundant end packets share the event timestamp. Media
             # resumes at the end of the event, one pacing interval after
             # the last of those packets.
-            next_media_ts = (event_ts + duration) & 0xFFFFFFFF
+            # Duration is in the telephone-event clock. The next media timestamp
+            # follows the stream clock, so 80 ms on Opus advances 3840 ticks.
+            event_fmt = format_for(stream, segment["payload_type"])
+            event_clock = event_fmt["clock_rate"]
+            stream_clock = stream["clock_rate"]
+            advance = duration * stream_clock // event_clock
+            next_media_ts = (event_ts + advance) & 0xFFFFFFFF
             continue
         payload_type = stream["payload_type"] if segment["payload_type"] is None else segment["payload_type"]
         fmt = format_for(stream, payload_type)

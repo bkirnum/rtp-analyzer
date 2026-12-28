@@ -79,6 +79,7 @@ const std::map<std::string, std::string> global_map_codec_media_type::map_ = {
 
 // Built from SDP or manual codec selection.
 std::map<std::string, std::map<std::string, std::string>> global_map_port_payload_type_codec_; // ["port"]["payload type"] = "codec"
+std::map<std::string, std::string> global_stream_speech_codec_;
 
 std::map<std::string, std::map<std::string, std::map<std::string, std::string>>> global_map_port_payload_type_options_; // ["port"]["payload type"] = options
 
@@ -163,6 +164,29 @@ media_stream::media_stream(std::shared_ptr<packet> packet, std::map<std::string,
     }
     channels_ = decoded_pcm_channels(codec, channels_);
   }
+  // A leading telephone-event must not lock an Opus stream to the 8 kHz event clock.
+  if (codec.find("telephone-event") != std::string::npos) {
+    adopt_speech_output_clock();
+  }
+}
+
+void media_stream::adopt_speech_output_clock() {
+  // SDP may offer Opus, or PCMU beside Opus, without those packets arriving.
+  // Use the speech codec that this stream actually carries.
+  const std::string key = make_rtp_stream_key(ip_address_src_, std::stoi(port_src_),
+                                              ip_address_dst_, std::stoi(port_dst_), ssrc_);
+  const auto found = global_stream_speech_codec_.find(key);
+  if (found == global_stream_speech_codec_.end()) return;
+  const std::string& speech = found->second;
+  if (speech.find("opus") != std::string::npos) {
+    sample_rate_ = 48000;
+    channels_ = decoded_pcm_channels(speech, 1);
+  } else {
+    const int rate = rtpmap_clock_rate(speech);
+    if (rate > 0) sample_rate_ = rate;
+    channels_ = 1;
+  }
+  speech_codec_ = speech;
 }
 
 media_stream::~media_stream() {
@@ -556,7 +580,8 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
       // Speech normally opens the PCM file. A stream that starts on a digit
       // has no decoder yet, so open the same 16-bit file here.
       if (container_audio_ == nullptr && filename_media_.empty() && !global_options_.disable_media_generation && !is_encrypted_) {
-        filename_media_ = filename_base_ + ".telephone-event-" + std::to_string(sample_rate_) + "-" + std::to_string(channels_) + ".i16lin.pcm";
+        const std::string label = speech_codec_.empty() ? "telephone-event" : speech_codec_.substr(0, speech_codec_.find_first_of("/"));
+        filename_media_ = filename_base_ + "." + label + "-" + std::to_string(sample_rate_) + "-" + std::to_string(channels_) + ".i16lin.pcm";
         if (global_options_.enable_wav) {
           filename_media_ += ".wav";
           container_audio_ = new ContainerWAVWriter(output_path_.string() + filename_media_, WAV_AUDIO_FORMAT_PCM, 16, sample_rate_);
@@ -604,10 +629,11 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
    }
    if (!global_options_.disable_csv_generation) {
       if (filename_csv_.empty()) {
-        filename_csv_ = output_path_.string() + filename_base_ + "." + codec.substr(0, codec.find_first_of("/")) + "-" + std::to_string((unsigned)sample_rate_) + "-" + std::to_string((unsigned)channels_) + ".csv";
+        const std::string csv_codec = speech_codec_.empty() ? codec : speech_codec_;
+        filename_csv_ = output_path_.string() + filename_base_ + "." + csv_codec.substr(0, csv_codec.find_first_of("/")) + "-" + std::to_string((unsigned)sample_rate_) + "-" + std::to_string((unsigned)channels_) + ".csv";
 
         file_csv_ = std::ofstream(filename_csv_.c_str(), std::ofstream::out | std::ofstream::trunc);
-        opus_toc_columns_ = opus_toc_csv_enabled(codec, is_encrypted_);
+        opus_toc_columns_ = opus_toc_csv_enabled(csv_codec, is_encrypted_);
         if (file_csv_.is_open()) {
            file_csv_ << GetStatisticsHeader();
            if (opus_toc_columns_) file_csv_ << kOpusTocCsvHeader;
@@ -733,13 +759,17 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
                tone_generator_.initialize(frequency1, frequency2, rfc2833_.level, rfc2833_.level, sample_rate_);
             }
          }
-         const unsigned tone_samples = step.duration_delta;
+         const int event_clock = rtpmap_clock_rate(codec);
+         const unsigned tone_samples = telephone_event_output_samples(
+             step.duration_delta,
+             event_clock > 0 ? static_cast<unsigned>(event_clock) : 8000u,
+             sample_rate_ > 0 ? static_cast<unsigned>(sample_rate_) : 8000u);
          if (global_options_.enable_tone_generation)
          {
             if (tone_samples > 0 && rfc2833_.event <= 15 && container_audio_ != nullptr)
             {
                // media_buffer_ is 100000 bytes. Generate mono chunks that fit, then
-               // interleave. A duration jump can be up to 65535 samples.
+               // interleave. A 48 kHz tone is six times the 8 kHz sample count.
                const unsigned channels = channels_ > 0 ? static_cast<unsigned>(channels_) : 1u;
                const unsigned max_chunk = static_cast<unsigned>(sizeof(media_buffer_) / sizeof(int16_t));
                unsigned remaining = tone_samples;
@@ -1227,6 +1257,10 @@ session::session(std::shared_ptr<packet> packet, std::string& codec, std::map<st
 
    if (!packet->internet_protocol()) return;
    if (!packet->realtime_transport_protocol()) return;
+
+   // rtp_process does not feed SIP into the session, so copy any SDP codecs
+   // the caller already recorded for this port.
+   map_port_payload_type_codec_ = global_map_port_payload_type_codec_;
 
    ip_address_src_ = packet->internet_protocol()->ip_address_src();
    ip_address_dst_ = packet->internet_protocol()->ip_address_dst();

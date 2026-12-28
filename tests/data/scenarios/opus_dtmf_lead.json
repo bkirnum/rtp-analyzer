@@ -1,0 +1,45 @@
+{
+  "name": "opus_dtmf_lead",
+  "description": "Digit 5 arrives as an RFC 4733 telephone-event before any Opus speech. The stream still plays at 48 kHz and the output file is the Opus PCM name, not telephone-event-8000-1. The 80 ms digit is 3840 samples, then Opus speech follows. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 13,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "opus",
+      "clock_rate": 48000,
+      "channels": 2,
+      "payload_type": 111,
+      "seq_start": 2000,
+      "formats": [
+        {
+          "payload_type": 101,
+          "codec": "telephone-event",
+          "clock_rate": 8000,
+          "fmtp": "0-15"
+        }
+      ],
+      "segments": [
+        {
+          "type": "telephone-event",
+          "event": 5,
+          "volume": 10,
+          "updates": 4,
+          "end_repeats": 3,
+          "ptime_us": 20000,
+          "timestamp_step": 160,
+          "payload_type": 101
+        },
+        {
+          "count": 4,
+          "ptime_us": 20000,
+          "timestamp_step": 960,
+          "payload_bytes": 32,
+          "payload": "opus"
+        }
+      ]
+    }
+  ]
+}

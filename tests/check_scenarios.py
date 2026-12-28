@@ -367,7 +367,7 @@ def check_schedule(name, scenario, rtp):
                 if packet["payload"] != bytes((segment["level"],)):
                     return fail("%s comfort noise payload is not the level byte" % name)
         if segment.get("type") == "telephone-event":
-            status = check_dtmf(name, segment, rtp)
+            status = check_dtmf(name, segment, rtp, stream)
             if status:
                 return status
     return 0
@@ -391,7 +391,7 @@ def check_fec(name, stream, rtp):
     return 0
 
 
-def check_dtmf(name, segment, rtp):
+def check_dtmf(name, segment, rtp, stream):
     events = [packet for packet in rtp if packet["pt"] == segment["payload_type"]]
     want = segment["updates"] + segment["end_repeats"]
     if len(events) != want:
@@ -416,7 +416,12 @@ def check_dtmf(name, segment, rtp):
     last = rtp.index(events[-1])
     if last + 1 < len(rtp):
         resumed = rtp[last + 1]
-        if resumed["timestamp"] != (events[0]["timestamp"] + final) & 0xFFFFFFFF:
+        event_clock = 8000
+        for fmt in stream.get("formats", []):
+            if fmt.get("payload_type") == segment["payload_type"]:
+                event_clock = fmt["clock_rate"]
+        advance = final * stream["clock_rate"] // event_clock
+        if resumed["timestamp"] != (events[0]["timestamp"] + advance) & 0xFFFFFFFF:
             return fail("%s media after the digit does not start at the end of the event" % name)
     return 0
 
@@ -1699,6 +1704,10 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
             status = check_dtmf_regressions(capture, tool)
             if status:
                 return status
+        if name == "opus_dtmf_lead":
+            status = check_opus_dtmf_only(capture, tool)
+            if status:
+                return status
         if name == "vp8_simulcast":
             status = check_simulcast_csv(name, capture, tool, committed)
             if status:
@@ -2615,6 +2624,8 @@ def check_dtmf_audio(name, document, capture, tool):
     segments = telephone_segments(document)
     if not segments:
         return 0
+    if document["streams"][0].get("codec") == "opus":
+        return check_opus_dtmf_audio(name, document, capture, tool)
     stream_json = Path(tool).with_name("stream_json")
     rtp_process = Path(tool).with_name("rtp_process")
     if not stream_json.is_file() or not rtp_process.is_file():
@@ -2699,6 +2710,111 @@ def check_dtmf_audio(name, document, capture, tool):
                 other = goertzel_power(tail, 697, 8000)
                 if low > other * 8 and goertzel_power(tail, 1336, 8000) > other * 8:
                     return fail("%s tone continues after the event duration" % name)
+    return 0
+
+
+def check_opus_dtmf_audio(name, document, capture, tool):
+    """Opus DTMF is synthesized at 48 kHz, including when the digit arrives first."""
+    stream = document["streams"][0]
+    segment = next(item for item in stream["segments"] if item.get("type") == "telephone-event")
+    event_clock = 8000
+    for fmt in stream.get("formats", []):
+        if fmt.get("payload_type") == segment["payload_type"]:
+            event_clock = fmt["clock_rate"]
+    tone_samples = segment["updates"] * segment["timestamp_step"] * 48000 // event_clock
+    stream_json = Path(tool).with_name("stream_json")
+    rtp_process = Path(tool).with_name("rtp_process")
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    key = manifest["scenarios"][name]["keys"]["audio"]
+    with tempfile.TemporaryDirectory() as tmp:
+        selection = Path(tmp) / "select.json"
+        selection.write_text(json.dumps({"streams": [{"key": key}]}), encoding="utf-8")
+        result = subprocess.run(
+            [str(stream_json), str(capture), str(selection)],
+            check=False, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            return fail("%s stream_json failed: %s" % (name, result.stderr or result.stdout))
+        processed = json.loads(result.stdout)["streams"][0]
+        if processed.get("clock_rate") != 48000:
+            return fail("%s browser clock is %s, want 48000" % (name, processed.get("clock_rate")))
+        browser = pcm_samples(base64.b64decode(processed.get("media_base64") or ""))
+        out = Path(tmp) / "native"
+        native = subprocess.run(
+            [str(rtp_process), "--select", str(selection), str(capture), "-o", str(out)],
+            check=False, capture_output=True, text=True,
+        )
+        if native.returncode != 0:
+            return fail("%s rtp_process failed: %s" % (name, native.stderr or native.stdout))
+        pcms = list(out.glob("*.opus-48000-1*.pcm"))
+        if len(pcms) != 1:
+            names = ", ".join(path.name for path in out.glob("*.pcm")) or "none"
+            return fail("%s native PCM is not opus-48000-1: %s" % (name, names))
+        native_samples = pcm_samples(pcms[0].read_bytes())
+        if native_samples is None or browser is None:
+            return fail("%s PCM is missing" % name)
+        if len(browser) < tone_samples:
+            return fail("%s browser PCM has no %s-sample 48 kHz tone" % (name, tone_samples))
+        tone_at = max(
+            range(0, len(browser) - tone_samples + 1),
+            key=lambda index: sum(sample * sample for sample in browser[index:index + tone_samples]),
+        )
+        browser_tone = browser[tone_at:tone_at + tone_samples]
+        native_at = None
+        for index in range(0, len(native_samples) - tone_samples + 1):
+            if native_samples[index:index + tone_samples] == browser_tone:
+                native_at = index
+                break
+        if native_at is None:
+            return fail("%s native PCM does not contain the browser 48 kHz DTMF samples" % name)
+        native_tone = native_samples[native_at:native_at + tone_samples]
+        window = native_tone[:1920]
+        low = goertzel_power(window, 770, 48000)
+        high = goertzel_power(window, 1336, 48000)
+        other = goertzel_power(window, 697, 48000)
+        if not (low > other * 8 and high > other * 8):
+            return fail("%s 48 kHz DTMF region is missing the digit 5 tones" % name)
+        events = processed.get("dtmf_events") or []
+        if len(events) != 1 or events[0].get("duration") != segment["updates"] * segment["timestamp_step"]:
+            return fail("%s dtmf_events is %r" % (name, events))
+        if native_at + tone_samples > len(native_samples):
+            return fail("%s native tone is not a full %s samples" % (name, tone_samples))
+        if name != "opus_dtmf" and len(native_samples) != native_at + tone_samples + 3840:
+            return fail(
+                "%s native PCM is %s samples, want the 3840-sample tone plus 3840 speech samples"
+                % (name, len(native_samples))
+            )
+    return 0
+
+
+def check_opus_dtmf_only(capture, tool):
+    """SDP may offer Opus, but a telephone-event-only stream stays at 8 kHz."""
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    key = manifest["scenarios"]["opus_dtmf_lead"]["keys"]["audio"]
+    header, records = pcap_helpers.classic_pcap_records(Path(capture).read_bytes())
+    kept = [(item, frame) for item, frame in records if pcap_helpers.rtp_payload_type(frame) in (None, 101)]
+    blob = pcap_helpers.rebuild_classic_pcap(header, kept)
+    browser, native, events = process_pcm_samples(tool, blob, key)
+    if browser != 640 or native != 640:
+        return fail("opus DTMF-only stream: browser %s native %s samples, want 640" % (browser, native))
+    if len(events) != 1:
+        return fail("opus DTMF-only stream reported %s DTMF events" % len(events))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        path = root / "dtmf-only.pcap"
+        path.write_bytes(blob)
+        selection = root / "select.json"
+        selection.write_text(json.dumps({"streams": [{"key": key}]}), encoding="utf-8")
+        out = root / "native"
+        result = subprocess.run(
+            [str(Path(tool).with_name("rtp_process")), "--select", str(selection), str(path), "-o", str(out)],
+            check=False, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            return fail("opus DTMF-only rtp_process failed: %s" % (result.stderr or result.stdout))
+        names = [item.name for item in out.glob("*.pcm")]
+        if len(names) != 1 or "telephone-event-8000-1" not in names[0]:
+            return fail("opus DTMF-only native output is %s, want telephone-event-8000-1" % names)
     return 0
 
 

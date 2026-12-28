@@ -360,6 +360,33 @@
         "audio": [18620, 18622]
       }
     },
+    "opus_dtmf": {
+      "path": "opus-dtmf.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.98:18650|198.51.100.108:18652|0x0d7f0103"
+      },
+      "ports": {
+        "audio": [18650, 18652]
+      }
+    },
+    "opus_dtmf_lead": {
+      "path": "opus-dtmf-lead.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.99:18660|198.51.100.109:18662|0x0d7f0104"
+      },
+      "ports": {
+        "audio": [18660, 18662]
+      }
+    },
+    "opus_dtmf_multi": {
+      "path": "opus-dtmf-multi.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.100:18670|198.51.100.110:18672|0x0d7f0105"
+      },
+      "ports": {
+        "audio": [18670, 18672]
+      }
+    },
     "pad_malformed": {
       "path": "pad-malformed.pcap",
       "keys": {

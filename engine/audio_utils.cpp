@@ -37,6 +37,11 @@ bool parse_telephone_event(const uint8_t* payload, int size, telephone_event_fie
   return true;
 }
 
+unsigned telephone_event_output_samples(unsigned duration_delta, unsigned event_clock, unsigned sample_rate) {
+  if (duration_delta == 0 || event_clock == 0 || sample_rate == 0) return 0;
+  return static_cast<unsigned>((static_cast<uint64_t>(duration_delta) * sample_rate + event_clock / 2) / event_clock);
+}
+
 bool dtmf_frequencies(unsigned event, double& low_hz, double& high_hz) {
   static const double kLow[4] = {697, 770, 852, 941};
   static const double kHigh[4] = {1209, 1336, 1477, 1633};
