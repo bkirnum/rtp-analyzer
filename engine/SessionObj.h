@@ -234,6 +234,8 @@ private:
 
   int sample_rate_;
   int channels_;
+  std::string speech_codec_;
+  void adopt_speech_output_clock();
 protected:
   std::vector<uint8_t> temp_buffer_;
 

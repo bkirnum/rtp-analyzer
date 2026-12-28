@@ -119,12 +119,19 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
   global_options_.ignore_port_rules_ = false;
   global_options_.disable_csv_generation = false;
   global_options_.disable_media_generation = false;
+  global_map_port_payload_type_codec_.clear();
 
   CaptureScanResult scan;
   if (!scan_capture(request.capture_path, scan, result.error)) return result;
   auto& seen = scan.seen;
   const auto& encrypted_ports = scan.encrypted_ports;
   const auto& ssrc_chains = scan.ssrc_chains;
+
+  for (const auto& item : seen) {
+    for (const auto& entry : item.second.sdp_codec_by_pt) {
+      global_map_port_payload_type_codec_[item.second.dst_port][entry.first] = entry.second;
+    }
+  }
 
   std::map<std::string, Resolved> resolved;
   std::map<std::string, StreamProcessStatus> outcomes;

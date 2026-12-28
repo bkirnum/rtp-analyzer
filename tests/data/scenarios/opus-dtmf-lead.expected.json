@@ -1,0 +1,87 @@
+{
+  "detect": {
+    "candidates": [
+      {
+        "clock_rate": 8000,
+        "codec": "telephone-event/8000",
+        "codec_source": "sdp",
+        "dst_ip": "198.51.100.109",
+        "dst_port": 18662,
+        "duration_seconds": 0.200000,
+        "encoding_parameters": "",
+        "first_timestamp": 1700000000.020000,
+        "flags": [],
+        "jitter_seconds": 0.006421,
+        "kind": "rtp",
+        "last_timestamp": 1700000000.220000,
+        "packet_count": 11,
+        "packets_lost_estimate": 0,
+        "payload_types": [
+          {
+            "codec": "telephone-event/8000",
+            "codec_source": "sdp",
+            "packets": 7,
+            "pt": 101
+          },
+          {
+            "codec": "opus/48000",
+            "codec_source": "sdp",
+            "packets": 4,
+            "pt": 111
+          }
+        ],
+        "rtcp_packets": 0,
+        "selected_by_default": true,
+        "seq_first": 2000,
+        "seq_last": 2010,
+        "sequence_gaps": 0,
+        "src_ip": "192.0.2.99",
+        "src_port": 18660,
+        "ssrc": "0x0d7f0104",
+        "suspicious": false,
+        "transport": "udp"
+      }
+    ],
+    "dtls_packets": 0,
+    "error": "",
+    "packets_read": 12,
+    "rtcp_packets": 0,
+    "rtp_packets": 11,
+    "sip_packets": 1,
+    "stun_packets": 0
+  },
+  "process": [
+    {
+      "average_bitrate_kbps": 20.312519,
+      "clock_rate": 48000,
+      "codec": "opus/48000",
+      "duplicates": 0,
+      "duration_seconds": 0.060000,
+      "flexfec": false,
+      "flexfec_decoded": false,
+      "height": null,
+      "lost_packets": 0,
+      "network_jitter_seconds": 0.000000,
+      "opus_inband_fec": false,
+      "out_of_order": 0,
+      "packets": 11,
+      "recovered": 0,
+      "recovered_fec": 0,
+      "recovered_lbrr": 0,
+      "recovered_red": 0,
+      "recovered_rtx": 0,
+      "red": false,
+      "residual_lost": 0,
+      "rfc3550_jitter_ms": 0.000003,
+      "rtx": false,
+      "rtx_received": 0,
+      "sequence_errors": 0,
+      "ssrc": "0x0d7f0104",
+      "ulpfec": false,
+      "width": null,
+      "wire_lost": 0
+    }
+  ],
+  "scenario": "opus_dtmf_lead",
+  "seed": 13
+}

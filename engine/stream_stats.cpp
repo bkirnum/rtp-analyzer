@@ -332,7 +332,7 @@ void append_telephone_audio(LiveStream& stream, const std::shared_ptr<packet>& p
 
   const unsigned event_clock = telephone_clock_rate(packet_codec);
   const int sample_rate = stream.resolved.sample_rate > 0 ? stream.resolved.sample_rate : 8000;
-  const unsigned samples = static_cast<unsigned>((static_cast<uint64_t>(delta) * static_cast<unsigned>(sample_rate) + event_clock / 2) / event_clock);
+  const unsigned samples = telephone_event_output_samples(delta, event_clock, static_cast<unsigned>(sample_rate));
   if (samples == 0) return;
   std::vector<int16_t> mono(samples);
   stream.tone.get(samples, mono.data());
