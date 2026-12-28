@@ -120,6 +120,7 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
   global_options_.disable_csv_generation = false;
   global_options_.disable_media_generation = false;
   global_map_port_payload_type_codec_.clear();
+  global_stream_speech_codec_.clear();
 
   CaptureScanResult scan;
   if (!scan_capture(request.capture_path, scan, result.error)) return result;
@@ -178,6 +179,7 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
       item.codec = primary;
       (void)primary_kind;
     }
+    if (!is_sidecar_codec(item.codec)) global_stream_speech_codec_[selection.key] = item.codec;
     if (is_undecoded_audio_codec(item.codec)) {
       outcome.status = "unsupported";
       outcome.message = "decoding not supported yet";

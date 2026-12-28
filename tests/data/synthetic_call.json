@@ -378,6 +378,15 @@
         "audio": [18660, 18662]
       }
     },
+    "opus_dtmf_multi": {
+      "path": "opus-dtmf-multi.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.100:18670|198.51.100.110:18672|0x0d7f0105"
+      },
+      "ports": {
+        "audio": [18670, 18672]
+      }
+    },
     "pad_malformed": {
       "path": "pad-malformed.pcap",
       "keys": {

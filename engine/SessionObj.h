@@ -46,6 +46,8 @@ private:
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 extern std::map<std::string, std::map<std::string, std::string>> global_map_port_payload_type_codec_;
+// Speech codec observed on one RTP stream. A telephone-event-only stream is absent.
+extern std::map<std::string, std::string> global_stream_speech_codec_;
 extern std::map<std::string, std::map<std::string, std::map<std::string, std::string>>> global_map_port_payload_type_options_;
 extern Options global_options_;
 

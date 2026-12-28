@@ -1,6 +1,6 @@
 {
   "name": "opus_dtmf",
-  "description": "Opus speech, then digit 5 as an RFC 4733 telephone-event, then Opus again. The event duration is 640 ticks at the 8000 Hz telephone-event clock, which is 80 ms and 3840 ticks on the 48000 Hz Opus clock. Decoded audio stays at 48 kHz, so the digit is 4800 samples. Addresses come from the scenario entry in the synthetic call manifest.",
+  "description": "Opus speech, then digit 5 as an RFC 4733 telephone-event, then Opus again. The event duration is 640 ticks at the 8000 Hz telephone-event clock, which is 80 ms and 3840 ticks on the 48000 Hz Opus clock. Decoded audio stays at 48 kHz, so the digit is 3840 samples. Addresses come from the scenario entry in the synthetic call manifest.",
   "seed": 12,
   "epoch_us": 1700000000000000,
   "sdp": true,

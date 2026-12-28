@@ -1704,6 +1704,10 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
             status = check_dtmf_regressions(capture, tool)
             if status:
                 return status
+        if name == "opus_dtmf_lead":
+            status = check_opus_dtmf_only(capture, tool)
+            if status:
+                return status
         if name == "vp8_simulcast":
             status = check_simulcast_csv(name, capture, tool, committed)
             if status:
@@ -2773,6 +2777,44 @@ def check_opus_dtmf_audio(name, document, capture, tool):
         events = processed.get("dtmf_events") or []
         if len(events) != 1 or events[0].get("duration") != segment["updates"] * segment["timestamp_step"]:
             return fail("%s dtmf_events is %r" % (name, events))
+        if native_at + tone_samples > len(native_samples):
+            return fail("%s native tone is not a full %s samples" % (name, tone_samples))
+        if name != "opus_dtmf" and len(native_samples) != native_at + tone_samples + 3840:
+            return fail(
+                "%s native PCM is %s samples, want the 3840-sample tone plus 3840 speech samples"
+                % (name, len(native_samples))
+            )
+    return 0
+
+
+def check_opus_dtmf_only(capture, tool):
+    """SDP may offer Opus, but a telephone-event-only stream stays at 8 kHz."""
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    key = manifest["scenarios"]["opus_dtmf_lead"]["keys"]["audio"]
+    header, records = pcap_helpers.classic_pcap_records(Path(capture).read_bytes())
+    kept = [(item, frame) for item, frame in records if pcap_helpers.rtp_payload_type(frame) in (None, 101)]
+    blob = pcap_helpers.rebuild_classic_pcap(header, kept)
+    browser, native, events = process_pcm_samples(tool, blob, key)
+    if browser != 640 or native != 640:
+        return fail("opus DTMF-only stream: browser %s native %s samples, want 640" % (browser, native))
+    if len(events) != 1:
+        return fail("opus DTMF-only stream reported %s DTMF events" % len(events))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        path = root / "dtmf-only.pcap"
+        path.write_bytes(blob)
+        selection = root / "select.json"
+        selection.write_text(json.dumps({"streams": [{"key": key}]}), encoding="utf-8")
+        out = root / "native"
+        result = subprocess.run(
+            [str(Path(tool).with_name("rtp_process")), "--select", str(selection), str(path), "-o", str(out)],
+            check=False, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            return fail("opus DTMF-only rtp_process failed: %s" % (result.stderr or result.stdout))
+        names = [item.name for item in out.glob("*.pcm")]
+        if len(names) != 1 or "telephone-event-8000-1" not in names[0]:
+            return fail("opus DTMF-only native output is %s, want telephone-event-8000-1" % names)
     return 0
 
 

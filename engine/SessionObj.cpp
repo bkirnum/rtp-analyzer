@@ -79,6 +79,7 @@ const std::map<std::string, std::string> global_map_codec_media_type::map_ = {
 
 // Built from SDP or manual codec selection.
 std::map<std::string, std::map<std::string, std::string>> global_map_port_payload_type_codec_; // ["port"]["payload type"] = "codec"
+std::map<std::string, std::string> global_stream_speech_codec_;
 
 std::map<std::string, std::map<std::string, std::map<std::string, std::string>>> global_map_port_payload_type_options_; // ["port"]["payload type"] = options
 
@@ -170,25 +171,22 @@ media_stream::media_stream(std::shared_ptr<packet> packet, std::map<std::string,
 }
 
 void media_stream::adopt_speech_output_clock() {
-  const auto port = map_port_payload_type_codec_.find(port_dst_);
-  if (port == map_port_payload_type_codec_.end()) return;
-  for (const auto& item : port->second) {
-    const std::string& speech = item.second;
-    if (speech.find("telephone-event") != std::string::npos || speech.rfind("CN/", 0) == 0) continue;
-    if (speech.find("opus") != std::string::npos) {
-      sample_rate_ = 48000;
-      const auto& options = map_media_type_payload_type_options_[media_type_][item.first];
-      if (options.count("maxplaybackrate")) sample_rate_ = stoi(options.at("maxplaybackrate"));
-      channels_ = decoded_pcm_channels(speech, 1);
-      speech_codec_ = speech;
-      return;
-    }
-    int rate = rtpmap_clock_rate(speech);
+  // SDP may offer Opus, or PCMU beside Opus, without those packets arriving.
+  // Use the speech codec that this stream actually carries.
+  const std::string key = make_rtp_stream_key(ip_address_src_, std::stoi(port_src_),
+                                              ip_address_dst_, std::stoi(port_dst_), ssrc_);
+  const auto found = global_stream_speech_codec_.find(key);
+  if (found == global_stream_speech_codec_.end()) return;
+  const std::string& speech = found->second;
+  if (speech.find("opus") != std::string::npos) {
+    sample_rate_ = 48000;
+    channels_ = decoded_pcm_channels(speech, 1);
+  } else {
+    const int rate = rtpmap_clock_rate(speech);
     if (rate > 0) sample_rate_ = rate;
     channels_ = 1;
-    speech_codec_ = speech;
-    return;
   }
+  speech_codec_ = speech;
 }
 
 media_stream::~media_stream() {
