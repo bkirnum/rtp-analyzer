@@ -13,7 +13,6 @@ The includes that make that build succeed on both GCC and Apple Clang:
 - `bitstream.h` includes `<cstddef>` and `<cstdint>` (`size_t`, `uint8_t`).
 - `audio_utils.h` includes `<cstdint>` (`int16_t`).
 - `Container.cpp`, `ContainerIVF.cpp`, and `ContainerWAV.cpp` include `<cstring>` (`memset`, `memcpy`).
-- `SessionObj.cpp` includes `<arpa/inet.h>` for `ntohs` in the `RFC3833_DURATION` macro. That header is present on Linux and macOS.
 
 `pcap_parser.hpp` no longer declares `static codec_info& codec_info()`. The method was never defined or called, and the declaration was a GCC `-Wchanges-meaning` error because it reused the `codec_info` type name.
 

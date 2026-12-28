@@ -1,7 +1,7 @@
 #include "process.hpp"
 
 #include "detect.hpp"
-#include "ssrc_chain.hpp"
+#include "capture_scan.hpp"
 #include "mitigation.hpp"
 #include "Options.h"
 #include "Packet.h"
@@ -23,41 +23,13 @@
 
 namespace {
 
-struct SeenStream {
-  std::string dst_port;
-  std::set<std::string> payload_types;
-  std::map<std::string, std::string> sdp_codec_by_pt;
-};
-
 struct Resolved {
   std::string codec;
   bool has_override = false;
   std::map<std::string, std::string> options;
 };
 
-const uint8_t* udp_payload(const std::shared_ptr<packet>& parsed, size_t& size) {
-  size = 0;
-  auto udp = parsed->user_datagram_protocol();
-  if (!udp || !parsed->data()) return nullptr;
-  const size_t start = udp->start() + udp->size();
-  if (start > parsed->size()) return nullptr;
-  size = parsed->size() - start;
-  return parsed->data() + start;
-}
-
-bool is_stun(const uint8_t* payload, size_t size) {
-  return size >= 20 && payload[4] == 0x21 && payload[5] == 0x12 && payload[6] == 0xa4 && payload[7] == 0x42;
-}
-
-bool is_dtls(const uint8_t* payload, size_t size) {
-  if (size < 13) return false;
-  if (payload[0] < 20 || payload[0] > 25) return false;
-  return payload[1] == 0xfe && (payload[2] == 0xff || payload[2] == 0xfd || payload[2] == 0xfc);
-}
-
-bool scan_capture(const std::string& filename, std::map<std::string, SeenStream>& seen,
-                  std::map<std::string, bool>& encrypted_ports,
-                  std::vector<SsrcObservation>& ssrc_observations, std::string& error) {
+bool scan_capture(const std::string& filename, CaptureScanResult& scan_result, std::string& error) {
   char pcap_error[PCAP_ERRBUF_SIZE];
   pcap_t* pcap = pcap_open_offline(filename.c_str(), pcap_error);
   if (!pcap) {
@@ -77,8 +49,7 @@ bool scan_capture(const std::string& filename, std::map<std::string, SeenStream>
       return false;
   }
 
-  std::map<std::string, std::map<std::string, std::string>> sdp_codecs;
-  std::map<std::string, std::map<std::string, std::map<std::string, std::string>>> sdp_options;
+  CaptureScanner scanner;
   pcap_pkthdr* header = nullptr;
   const u_char* bytes = nullptr;
   size_t packet_no = 0;
@@ -87,41 +58,14 @@ bool scan_capture(const std::string& filename, std::map<std::string, SeenStream>
     packet_no++;
     const unsigned packet_length = header->caplen <= header->len ? header->caplen : header->len;
     auto parsed = std::make_shared<packet>(const_cast<uint8_t*>(bytes), packet_length, packet_no, link_layer_type);
-    if (auto sip = parsed->session_initiation_protocol()) {
-      if (sip->has_sdp()) {
-        sip->codec_info(sdp_codecs, sdp_options);
-        // RTP/SAVP (and RTP/SAVPF) sets the port encrypted. There is no decryptor,
-        // so that flag is what keeps Opus TOC columns off a ciphertext CSV.
-        for (const auto& entry : sip->map_port_encrypted()) encrypted_ports[entry.first] = entry.second;
-      }
-    }
-    auto rtp = parsed->realtime_transport_protocol();
-    auto udp = parsed->user_datagram_protocol();
-    auto ip = parsed->internet_protocol();
-    if (!rtp || !udp || !ip || rtp->version() != 2) continue;
-    size_t payload_size = 0;
-    const uint8_t* payload = udp_payload(parsed, payload_size);
-    if (payload && (is_stun(payload, payload_size) || is_dtls(payload, payload_size))) continue;
-    const std::string key = make_rtp_stream_key(ip->ip_address_src(), std::stoi(udp->port_src()),
-                                                ip->ip_address_dst(), std::stoi(udp->port_dst()),
-                                                rtp->ssrc());
-    SeenStream& stream = seen[key];
-    stream.dst_port = udp->port_dst();
-    stream.payload_types.insert(rtp->payload_type());
-    ssrc_observations.push_back(SsrcObservation{
-        ip->ip_address_src(), std::stoi(udp->port_src()),
-        ip->ip_address_dst(), std::stoi(udp->port_dst()),
-        rtp->payload_type(), rtp->ssrc(), rtp->seq_num()});
+    scanner.observe_packet(parsed);
   }
   pcap_close(pcap);
-  for (auto& item : seen) {
-    const auto sdp = sdp_codecs.find(item.second.dst_port);
-    if (sdp != sdp_codecs.end()) item.second.sdp_codec_by_pt = sdp->second;
-  }
+  scan_result = scanner.finish();
   return true;
 }
 
-bool resolve_packet_codec(const SeenStream& seen, const Resolved& item, const std::string& payload_type,
+bool resolve_packet_codec(const ScannedStream& seen, const Resolved& item, const std::string& payload_type,
                           std::string& codec, std::string& kind) {
   const auto sdp = seen.sdp_codec_by_pt.find(payload_type);
   if (sdp != seen.sdp_codec_by_pt.end() && !sdp->second.empty() &&
@@ -176,11 +120,11 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
   global_options_.disable_csv_generation = false;
   global_options_.disable_media_generation = false;
 
-  std::map<std::string, SeenStream> seen;
-  std::map<std::string, bool> encrypted_ports;
-  std::vector<SsrcObservation> ssrc_observations;
-  if (!scan_capture(request.capture_path, seen, encrypted_ports, ssrc_observations, result.error)) return result;
-  const std::map<std::string, std::string> ssrc_chains = ssrc_handover_chains(ssrc_observations);
+  CaptureScanResult scan;
+  if (!scan_capture(request.capture_path, scan, result.error)) return result;
+  auto& seen = scan.seen;
+  const auto& encrypted_ports = scan.encrypted_ports;
+  const auto& ssrc_chains = scan.ssrc_chains;
 
   std::map<std::string, Resolved> resolved;
   std::map<std::string, StreamProcessStatus> outcomes;

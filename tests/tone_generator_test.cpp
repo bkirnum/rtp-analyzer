@@ -67,6 +67,68 @@ int main() {
   if (std::string(label) != "(5)  DTMF 5") return fail("DTMF label does not match the CSV text");
   telephone_event_label(36, label, sizeof(label));
   if (std::string(label) != "(36) Fax CNG            ") return fail("fax label does not match the native CSV text");
+  telephone_event_label(66, label, sizeof(label));
+  if (std::string(label) != "(66) Dial Tone            ") return fail("line event label padding drifted");
+  telephone_event_label(173, label, sizeof(label));
+  if (std::string(label) != "(173) New milliwatt tone (1004 Hz)") return fail("trunk event label drifted");
+  telephone_event_label(250, label, sizeof(label));
+  if (std::string(label) != "Unknown Event 250") return fail("unknown event label drifted");
+
+  telephone_event_tracker tracker;
+  if (tracker.active()) return fail("tracker starts active");
+  const telephone_event_fields d5_start{5, false, false, 10, 160};
+  telephone_event_step step = tracker.update(1000, d5_start);
+  if (!step.new_event || step.duration_delta != 160 || !tracker.active() || tracker.duration_watermark() != 160) {
+    return fail("initial DTMF packet did not start an event with full duration");
+  }
+  // Retransmitted first packet (marker bit still set on the wire): same timestamp and event code.
+  step = tracker.update(1000, d5_start);
+  if (step.new_event || step.duration_delta != 0 || tracker.duration_watermark() != 160) {
+    return fail("retransmitted first packet restarted or duplicated samples");
+  }
+  // Continuation advances the watermark monotonically.
+  const telephone_event_fields d5_mid{5, false, false, 10, 480};
+  step = tracker.update(1000, d5_mid);
+  if (step.new_event || step.duration_delta != 320 || tracker.duration_watermark() != 480) {
+    return fail("continuation packet did not emit incremental duration");
+  }
+  // Shorter / reordered duration must never rewind the watermark.
+  const telephone_event_fields d5_short{5, false, false, 10, 160};
+  step = tracker.update(1000, d5_short);
+  if (step.new_event || step.duration_delta != 0 || tracker.duration_watermark() != 480) {
+    return fail("shorter duration rewound the watermark");
+  }
+  // End packet advances from the preserved watermark (480 -> 640).
+  const telephone_event_fields d5_end{5, true, false, 10, 640};
+  step = tracker.update(1000, d5_end);
+  if (step.new_event || step.duration_delta != 160 || tracker.duration_watermark() != 640) {
+    return fail("end packet did not advance from the high-water mark");
+  }
+  // Repeated end packets emit zero samples.
+  step = tracker.update(1000, d5_end);
+  if (step.new_event || step.duration_delta != 0 || tracker.duration_watermark() != 640) {
+    return fail("repeated end packet emitted samples");
+  }
+  // New timestamp (even with the same digit) starts a new event and resets the watermark.
+  step = tracker.update(2000, d5_start);
+  if (!step.new_event || step.duration_delta != 160 || tracker.duration_watermark() != 160) {
+    return fail("new timestamp did not start a new event");
+  }
+  // New event code at the same timestamp starts a new event.
+  const telephone_event_fields d6_start{6, false, false, 10, 160};
+  step = tracker.update(2000, d6_start);
+  if (!step.new_event || step.duration_delta != 160 || tracker.event() != 6) {
+    return fail("new event code did not start a new event");
+  }
+  // Resetting between speech packets allows the next event to start cleanly.
+  tracker.reset();
+  if (tracker.active() || tracker.duration_watermark() != 0) {
+    return fail("reset did not clear tracker state");
+  }
+  step = tracker.update(2000, d6_start);
+  if (!step.new_event || step.duration_delta != 160) {
+    return fail("packet after reset did not start a new event");
+  }
 
   tone_generator tone;
   if (!tone.initialize(770, 1336, 10, 10, 8000)) return fail("tone initialize failed");

@@ -212,20 +212,11 @@ def writer_checks(writer):
 
 
 def sender_reports(blob):
-    offset = 24
     found = []
-    while offset + 16 <= len(blob):
-        _sec, _usec, included, _orig = struct.unpack_from("<IIII", blob, offset)
-        offset += 16
-        frame = blob[offset:offset + included]
-        offset += included
-        if len(frame) < 42 or frame[12:14] != b"\x08\x00":
+    for _sec, _usec, frame in pcap_helpers.iter_classic_pcap_frames(blob):
+        _udp, payload = pcap_helpers.ipv4_udp_payload(frame)
+        if payload is None:
             continue
-        ihl = (frame[14] & 0x0F) * 4
-        udp = frame[14 + ihl:]
-        if len(udp) < 8:
-            continue
-        payload = udp[8:]
         if len(payload) >= 28 and payload[0] == 0x80 and payload[1] == 200:
             rtp_ts, count, octets = struct.unpack_from(">III", payload, 16)
             found.append((rtp_ts, count, octets))
@@ -234,22 +225,11 @@ def sender_reports(blob):
 
 def iter_rtp(blob, payload_types):
     """RTP packets whose payload type is one this scenario sends. RTCP is not."""
-    offset = 24
     found = []
-    while offset + 16 <= len(blob):
-        sec, usec, included, _orig = struct.unpack_from("<IIII", blob, offset)
-        offset += 16
-        frame = blob[offset:offset + included]
-        offset += included
-        if len(frame) < 42 or frame[12:14] != b"\x08\x00":
+    for sec, usec, frame in pcap_helpers.iter_classic_pcap_frames(blob):
+        udp, payload = pcap_helpers.ipv4_udp_payload(frame)
+        if payload is None:
             continue
-        ihl = (frame[14] & 0x0F) * 4
-        if len(frame) < 14 + ihl + 8 or frame[14 + 9] != 17:
-            continue
-        udp = frame[14 + ihl:]
-        if len(udp) < 8:
-            continue
-        payload = udp[8:struct.unpack_from(">H", udp, 4)[0]]
         if len(payload) < 12 or (payload[0] & 0xC0) != 0x80:
             continue
         if payload[0] & 0x0F:
@@ -843,22 +823,11 @@ def check_h264(name, stream, rows, sdp):
 
 
 def iter_pli(blob):
-    offset = 24
     found = []
-    while offset + 16 <= len(blob):
-        sec, usec, included, _orig = struct.unpack_from("<IIII", blob, offset)
-        offset += 16
-        frame = blob[offset:offset + included]
-        offset += included
-        if len(frame) < 42 or frame[12:14] != b"\x08\x00":
+    for sec, usec, frame in pcap_helpers.iter_classic_pcap_frames(blob):
+        udp, payload = pcap_helpers.ipv4_udp_payload(frame)
+        if payload is None:
             continue
-        ihl = (frame[14] & 0x0F) * 4
-        if len(frame) < 14 + ihl + 8 or frame[14 + 9] != 17:
-            continue
-        udp = frame[14 + ihl:]
-        if len(udp) < 8:
-            continue
-        payload = udp[8:struct.unpack_from(">H", udp, 4)[0]]
         if len(payload) < 12 or (payload[0] & 0xC0) != 0x80 or payload[1] != 206:
             continue
         sender, media = struct.unpack_from(">II", payload, 4)
@@ -1527,22 +1496,11 @@ def check_packaging(name, scenario, media, sdp, pcap, gen):
 
 
 def iter_rtcp_types(blob):
-    offset = 24
     found = []
-    while offset + 16 <= len(blob):
-        _sec, _usec, included, _orig = struct.unpack_from("<IIII", blob, offset)
-        offset += 16
-        frame = blob[offset:offset + included]
-        offset += included
-        if len(frame) < 42 or frame[12:14] != b"\x08\x00":
+    for _sec, _usec, frame in pcap_helpers.iter_classic_pcap_frames(blob):
+        udp, payload = pcap_helpers.ipv4_udp_payload(frame)
+        if payload is None:
             continue
-        ihl = (frame[14] & 0x0F) * 4
-        if len(frame) < 14 + ihl + 8 or frame[14 + 9] != 17:
-            continue
-        udp = frame[14 + ihl:]
-        if len(udp) < 8:
-            continue
-        payload = udp[8:struct.unpack_from(">H", udp, 4)[0]]
         if len(payload) < 4 or (payload[0] & 0xC0) != 0x80 or payload[1] < 192:
             continue
         found.append({
@@ -2744,35 +2702,6 @@ def check_dtmf_audio(name, document, capture, tool):
     return 0
 
 
-def pcap_records(blob):
-    records = []
-    offset = 24
-    while offset + 16 <= len(blob):
-        header = blob[offset:offset + 16]
-        included = struct.unpack_from("<I", header, 8)[0]
-        offset += 16
-        records.append((header, blob[offset:offset + included]))
-        offset += included
-    return blob[:24], records
-
-
-def rtp_payload_type(frame):
-    if len(frame) < 42 or frame[12:14] != b"\x08\x00":
-        return None
-    ihl = (frame[14] & 0x0F) * 4
-    udp = frame[14 + ihl:]
-    if len(udp) < 20:
-        return None
-    payload = udp[8:]
-    if len(payload) < 12 or (payload[0] & 0xC0) != 0x80:
-        return None
-    return payload[1] & 0x7F
-
-
-def rebuild_pcap(header, records):
-    return header + b"".join(item + frame for item, frame in records)
-
-
 def process_pcm_samples(tool, capture_bytes, key):
     stream_json = Path(tool).with_name("stream_json")
     rtp_process = Path(tool).with_name("rtp_process")
@@ -2807,40 +2736,47 @@ def check_dtmf_regressions(capture, tool):
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     key = manifest["scenarios"]["g711_dtmf"]["keys"]["audio"]
     blob = Path(capture).read_bytes()
-    header, records = pcap_records(blob)
+    header, records = pcap_helpers.classic_pcap_records(blob)
 
     seen_event = False
     leading = []
     for item, frame in records:
-        pt = rtp_payload_type(frame)
+        pt = pcap_helpers.rtp_payload_type(frame)
         if pt == 101:
             seen_event = True
         if pt == 0 and not seen_event:
             continue
         leading.append((item, frame))
-    browser, native, _events = process_pcm_samples(tool, rebuild_pcap(header, leading), key)
+    browser, native, _events = process_pcm_samples(
+        tool, pcap_helpers.rebuild_classic_pcap(header, leading), key
+    )
     if browser != 1920 or native != 1920:
         return fail("g711_dtmf without leading speech: browser %s native %s samples, want 1920" % (browser, native))
 
-    only_events = [(item, frame) for item, frame in records if rtp_payload_type(frame) in (None, 101)]
-    browser, native, _events = process_pcm_samples(tool, rebuild_pcap(header, only_events), key)
+    only_events = [
+        (item, frame) for item, frame in records if pcap_helpers.rtp_payload_type(frame) in (None, 101)
+    ]
+    browser, native, _events = process_pcm_samples(
+        tool, pcap_helpers.rebuild_classic_pcap(header, only_events), key
+    )
     if browser != 640 or native != 640:
         return fail("g711_dtmf digits only: browser %s native %s samples, want 640" % (browser, native))
 
     rewound = []
     updates = 0
     for item, frame in records:
-        if rtp_payload_type(frame) == 101:
+        if pcap_helpers.rtp_payload_type(frame) == 101:
             updates += 1
             if updates == 3:
                 frame = bytearray(frame)
-                # RTP payload starts after Ethernet, IPv4, UDP, and the 12-byte RTP header.
-                ihl = (frame[14] & 0x0F) * 4
-                duration_at = 14 + ihl + 8 + 12 + 2
+                rtp_at = pcap_helpers.rtp_frame_offset(frame)
+                duration_at = rtp_at + 12 + 2
                 frame[duration_at:duration_at + 2] = struct.pack(">H", 160)
                 frame = bytes(frame)
         rewound.append((item, frame))
-    browser, native, _events = process_pcm_samples(tool, rebuild_pcap(header, rewound), key)
+    browser, native, _events = process_pcm_samples(
+        tool, pcap_helpers.rebuild_classic_pcap(header, rewound), key
+    )
     if browser != 3200 or native != 3200:
         return fail("g711_dtmf shorter duration rewound the tone: browser %s native %s samples, want 3200" % (browser, native))
 
@@ -2848,10 +2784,12 @@ def check_dtmf_regressions(capture, tool):
     inserted = False
     for item, frame in records:
         duplicated.append((item, frame))
-        if not inserted and rtp_payload_type(frame) == 101:
+        if not inserted and pcap_helpers.rtp_payload_type(frame) == 101:
             duplicated.append((item, frame))
             inserted = True
-    browser, native, events = process_pcm_samples(tool, rebuild_pcap(header, duplicated), key)
+    browser, native, events = process_pcm_samples(
+        tool, pcap_helpers.rebuild_classic_pcap(header, duplicated), key
+    )
     if browser != 3200 or native != 3200:
         return fail("g711_dtmf repeated marker packet: browser %s native %s samples, want 3200" % (browser, native))
     if len(events) != 1:

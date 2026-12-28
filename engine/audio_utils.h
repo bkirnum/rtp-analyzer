@@ -21,6 +21,32 @@ const char* dtmf_digit_name(unsigned event);
 // Same text rtp_process writes in the RFC2833 Event column, without CSV quotes.
 void telephone_event_label(unsigned event, char* out, size_t out_size);
 
+struct telephone_event_step {
+  bool new_event = false;
+  unsigned duration_delta = 0;
+};
+
+// RFC 4733 telephone-event state machine shared by native and browser paths:
+// starts a new event on inactive/timestamp/event-code change (not on a
+// retransmitted marker-only first packet), advances the duration watermark
+// monotonically without rewinding on shorter durations, and emits zero samples
+// for repeated end packets.
+class telephone_event_tracker {
+ public:
+  telephone_event_step update(uint32_t rtp_timestamp, const telephone_event_fields& event);
+  void reset();
+  bool active() const { return active_; }
+  uint32_t timestamp() const { return timestamp_; }
+  uint8_t event() const { return event_; }
+  unsigned duration_watermark() const { return duration_prev_; }
+
+ private:
+  bool active_ = false;
+  uint32_t timestamp_ = 0;
+  uint8_t event_ = 0;
+  unsigned duration_prev_ = 0;
+};
+
 class tone_generator
 {
 public:

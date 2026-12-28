@@ -21,6 +21,7 @@
 #include "MediaExtractors.h"
 #include "Options.h"
 #include "Packet.h"
+#include "ssrc_chain.hpp"
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 struct global_map_payload_type_codec
@@ -138,6 +139,12 @@ public:
   std::string     canonical_ssrc() const {
     return canonical_ssrc_.empty() ? ssrc_ : canonical_ssrc_;
   }
+  SsrcObservation ssrc_observation() const {
+    return SsrcObservation{
+        ip_address_src_, std::stoi(port_src_),
+        ip_address_dst_, std::stoi(port_dst_),
+        payload_type_, ssrc_, 0};
+  }
 private:
   std::string    ssrc_;
 
@@ -215,10 +222,7 @@ private:
     unsigned  level;
     unsigned  duration;
    } rfc2833_;
-  unsigned rfc2833_duration_prev_;
-  bool rfc2833_active_ = false;
-  unsigned rfc2833_timestamp_ = 0;
-  unsigned rfc2833_event_active_ = 0;
+  telephone_event_tracker rfc2833_tracker_;
 
 protected:
   tone_generator tone_generator_;

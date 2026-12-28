@@ -1,4 +1,3 @@
-#include <arpa/inet.h>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -12,7 +11,7 @@
 #include "ContainerIVF.h"
 #include "ContainerWAV.h"
 #include "SessionObj.h"
-#include "ssrc_chain.hpp"
+#include "capture_scan.hpp"
 #include "opus_toc.hpp"
 #include "rtpmap.hpp"
 #include "static_payload.hpp"
@@ -94,175 +93,6 @@ std::map<std::string, std::string> global_map_udp_port_filter_src_ = global_map_
 std::map<std::string, std::string> global_map_udp_port_filter_dst_ = global_map_udp_port_filter_base_;
 
 Options global_options_;
-
-#define RFC3833_EVENT(p)    (*(uint8_t*)(p))
-#define RFC3833_EBIT(p)     ((*(uint8_t*)((p)+1)&0x80)?1:0)
-#define RFC3833_VOLUME(p)   (*(uint8_t*)((p)+1)&0x3f)
-#define RFC3833_DURATION(p) ntohs(*(uint16_t*)((p)+2))
-
-const std::map<std::string, std::pair<double, double>> dtmf_frequency_map = {
-     { "0", { 941, 1336 }}
-   , { "1", { 697, 1209 }}
-   , { "2", { 697, 1336 }}
-   , { "3", { 697, 1477 }}
-   , { "4", { 770, 1209 }}
-   , { "5", { 770, 1336 }}
-   , { "6", { 770, 1477 }}
-   , { "7", { 852, 1209 }}
-   , { "8", { 852, 1336 }}
-   , { "9", { 852, 1477 }}
-   , { "*", { 941, 1209 }}
-   , { "#", { 941, 1477 }}
-   , { "A", { 697, 1633 }}
-   , { "B", { 770, 1633 }}
-   , { "C", { 852, 1633 }}
-   , { "D", { 941, 1633 }}
-};
-
-const std::map<unsigned, std::string> dtmf_event_name_map = {
-     {  0, "0" }
-   , {  1, "1" }
-   , {  2, "2" }
-   , {  3, "3" }
-   , {  4, "4" }
-   , {  5, "5" }
-   , {  6, "6" }
-   , {  7, "7" }
-   , {  8, "8" }
-   , {  9, "9" }
-   , { 10, "*" }
-   , { 11, "#" }
-   , { 12, "A" }
-   , { 13, "B" }
-   , { 14, "C" }
-   , { 15, "D" }
-};
-
-const std::map<unsigned, std::string> rfc2833_event_info = {
-     {   0, " DTMF 0" }
-   , {   1, " DTMF 1" }
-   , {   2, " DTMF 2" }
-   , {   3, " DTMF 3" }
-   , {   4, " DTMF 4" }
-   , {   5, " DTMF 5" }
-   , {   6, " DTMF 6" }
-   , {   7, " DTMF 7" }
-   , {   8, " DTMF 8" }
-   , {   9, " DTMF 9" }
-   , {  10, " DTMF *" }
-   , {  11, " DTMF #" }
-   , {  12, " DTMF A" }
-   , {  13, " DTMF B" }
-   , {  14, " DTMF C" }
-   , {  15, " DTMF D" }
-   , {  32, "Fax ANS            " }
-   , {  33, "Fax /ANS           " }
-   , {  34, "Fax ANSam          " }
-   , {  35, "Fax /ANSam         " }
-   , {  36, "Fax CNG            " }
-   , {  37, "Fax V.21 ch 1 0 bit" }
-   , {  38, "Fax V.21 ch 1 1 bit" }
-   , {  39, "Fax V.21 ch 2 0 bit" }
-   , {  40, "Fax V.21 ch 2 1 bit" }
-   , {  41, "Fax CRdi           " }
-   , {  42, "Fax CRdr           " }
-   , {  43, "Fax CRe            " }
-   , {  44, "Fax ESi            " }
-   , {  45, "Fax ESr            " }
-   , {  46, "Fax MRdi           " }
-   , {  47, "Fax MRdr           " }
-   , {  48, "Fax MRe            " }
-   , {  49, "Fax CT             " }
-   , {  64, "Off Hook             " }
-   , {  65, "On Hook              " }
-   , {  66, "Dial Tone            " }
-   , {  67, "PABX int dial tone   " }
-   , {  68, "Special dial tone    " }
-   , {  69, "Second dial tone     " }
-   , {  70, "Ringing tone         " }
-   , {  71, "Special ring tone    " }
-   , {  72, "Busy tone            " }
-   , {  73, "Congestion tone      " }
-   , {  74, "Special info tone    " }
-   , {  75, "Comfort tone         " }
-   , {  76, "Hold tone            " }
-   , {  77, "Record tone          " }
-   , {  78, "Caller waiting tone  " }
-   , {  79, "Call waiting tone    " }
-   , {  80, "Pay tone             " }
-   , {  81, "Pos indication tone  " }
-   , {  82, "Neg indication tone  " }
-   , {  83, "Warning tone         " }
-   , {  84, "Intrusion tone       " }
-   , {  85, "Calling card svc tone" }
-   , {  86, "Payphone recog tone  " }
-   , {  87, "CPE alerting signal  " }
-   , {  88, "Off hook warning tone" }
-   , {  89, "Ring                 " }
-   , {  96, "Acceptance tone             " }
-   , {  97, "Confirmation tone           " }
-   , {  98, "Dial tone, recall           " }
-   , {  99, "End of 3 party service tone " }
-   , { 100, "Facilities tone             " }
-   , { 101, "Line lockout tone           " }
-   , { 102, "Number unobtainable tone    " }
-   , { 103, "Offering tone               " }
-   , { 104, "Permanent signal tone       " }
-   , { 105, "Preemption tone             " }
-   , { 106, "Queue tone                  " }
-   , { 107, "Refusal tone                " }
-   , { 108, "Route tone                  " }
-   , { 109, "Valid tone                  " }
-   , { 110, "Waiting tone                " }
-   , { 111, "Warning tone (end of period)" }
-   , { 112, "Warning tone (PIP tone)     " }
-   , { 128, "MF 0                        " }
-   , { 129, "MF 1                        " }
-   , { 130, "MF 2                        " }
-   , { 131, "MF 3                        " }
-   , { 132, "MF 4                        " }
-   , { 133, "MF 5                        " }
-   , { 134, "MF 6                        " }
-   , { 135, "MF 7                        " }
-   , { 136, "MF 8                        " }
-   , { 137, "MF 9                        " }
-   , { 138, "MF K0 or KP (start of pulsg)" }
-   , { 139, "MF K1                       " }
-   , { 140, "MF K2                       " }
-   , { 141, "MF S0 to ST (end of pulsing)" }
-   , { 142, "MF S1                       " }
-   , { 143, "MF S3                       " }
-   , { 144, "ABCD signalling 144         " }
-   , { 145, "ABCD signalling 145         " }
-   , { 146, "ABCD signalling 146         " }
-   , { 147, "ABCD signalling 147         " }
-   , { 148, "ABCD signalling 148         " }
-   , { 149, "ABCD signalling 149         " }
-   , { 150, "ABCD signalling 150         " }
-   , { 151, "ABCD signalling 151         " }
-   , { 152, "ABCD signalling 152         " }
-   , { 153, "ABCD signalling 153         " }
-   , { 154, "ABCD signalling 154         " }
-   , { 155, "ABCD signalling 155         " }
-   , { 156, "ABCD signalling 156         " }
-   , { 157, "ABCD signalling 157         " }
-   , { 158, "ABCD signalling 158         " }
-   , { 159, "ABCD signalling 159         " }
-   , { 160, "Wink                        " }
-   , { 161, "Wink off                    " }
-   , { 162, "Incoming seizure            " }
-   , { 163, "Seizure                     " }
-   , { 164, "Unseize circuit             " }
-   , { 165, "Continuity test             " }
-   , { 166, "Default continuity tone     " }
-   , { 167, "Continuity tone (single)    " }
-   , { 168, "Continuity test send        " }
-   , { 169, "169 ?                       " }
-   , { 170, "Continuity verified         " }
-   , { 171, "Loopback                    " }
-   , { 172, "Old milliwatt tone (1000 Hz)" }
-   , { 173, "New milliwatt tone (1004 Hz)" }
-};
 
 media_stream::media_stream(std::shared_ptr<packet> packet, std::map<std::string, std::map<std::string, std::string>>& map_port_payload_type_codec, std::map<std::string, std::map<std::string, std::map<std::string, std::string>>>& map_payload_type_options, unsigned session_id, const std::string& media_type, bool is_encrypted, const std::filesystem::path& output_path)
    : filename_base_("")
@@ -722,7 +552,7 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
     //else if (string::npos != codec.find("EVS")) { if (NULL == media_extractor_audio_) media_extractor_audio_ = new CEVSObj(packet, codec, map_media_type_payload_type_options_[media_type_][payload_type]);
     //}
     else if (std::string::npos != codec.find("telephone-event")) {
-      /*TBD*/ is_tone_event = true;
+      is_tone_event = true;
       // Speech normally opens the PCM file. A stream that starts on a digit
       // has no decoder yet, so open the same 16-bit file here.
       if (container_audio_ == nullptr && filename_media_.empty() && !global_options_.disable_media_generation && !is_encrypted_) {
@@ -886,31 +716,16 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
          else
          {
          rfc2833_.event = parsed.event;
-         if (rfc2833_event_info.end() != rfc2833_event_info.find(rfc2833_.event))
-         {
-            oss_rfc2833_event_info << "(" << (int)rfc2833_.event << ") " << rfc2833_event_info.at(rfc2833_.event);
-         }
-         else
-         {
-            oss_rfc2833_event_info << "Unknown Event " << rfc2833_.event;
-         }
+         char event_label[80];
+         telephone_event_label(rfc2833_.event, event_label, sizeof(event_label));
+         oss_rfc2833_event_info << event_label;
          rfc2833_.end = parsed.end;
          rfc2833_.level = parsed.volume;
          rfc2833_.duration = parsed.duration;
-         //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-         // A new event starts on the marker bit, a new timestamp, or a new event code.
-         // Repeated end packets keep the same duration, so they add no samples.
-         const unsigned tone_timestamp = packet->realtime_transport_protocol()->timestamp();
-         // A retransmitted first packet still has the marker bit. Restart only
-         // when this is a new timestamp or a new event code.
-         const bool new_event = !rfc2833_active_ || tone_timestamp != rfc2833_timestamp_ ||
-                                rfc2833_.event != rfc2833_event_active_;
-         if (new_event)
+         const telephone_event_step step =
+             rfc2833_tracker_.update(packet->realtime_transport_protocol()->timestamp(), parsed);
+         if (step.new_event)
          {
-            rfc2833_duration_prev_ = 0;
-            rfc2833_active_ = true;
-            rfc2833_timestamp_ = tone_timestamp;
-            rfc2833_event_active_ = rfc2833_.event;
             double frequency1 = 0;
             double frequency2 = 0;
             if (dtmf_frequencies(rfc2833_.event, frequency1, frequency2))
@@ -918,11 +733,7 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
                tone_generator_.initialize(frequency1, frequency2, rfc2833_.level, rfc2833_.level, sample_rate_);
             }
          }
-         unsigned tone_samples = 0;
-         if (rfc2833_.duration > rfc2833_duration_prev_)
-         {
-            tone_samples = rfc2833_.duration - rfc2833_duration_prev_;
-         }
+         const unsigned tone_samples = step.duration_delta;
          if (global_options_.enable_tone_generation)
          {
             if (tone_samples > 0 && rfc2833_.event <= 15 && container_audio_ != nullptr)
@@ -972,7 +783,6 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
             }
          }
          samples_prev_ = tone_samples;
-         if (rfc2833_.duration > rfc2833_duration_prev_) rfc2833_duration_prev_ = rfc2833_.duration;
          }
          //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
    }
@@ -982,8 +792,7 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
          rfc2833_.end = false;
          rfc2833_.level = 0;
          rfc2833_.duration = 0;
-         rfc2833_active_ = false;
-         rfc2833_duration_prev_ = 0;
+         rfc2833_tracker_.reset();
       }
       if (!is_tone_event && !is_comfort_noise && media_extractor_audio_ != nullptr)
       {
@@ -1450,14 +1259,7 @@ session::session(std::shared_ptr<packet> packet, std::string& codec, std::map<st
       media_stream = new class media_stream(packet, map_port_payload_type_codec_, map_media_type_payload_type_options_, id_, media_type, port_encrypted(port_dst_video_rtp_), output_path_);
       if (NULL == media_stream) return;
       if (ssrc_chains_ && packet->transport_layer()) {
-         media_stream->set_canonical_ssrc(ssrc_chain_canonical(
-             *ssrc_chains_,
-             packet->internet_protocol()->ip_address_src(),
-             std::stoi(packet->transport_layer()->port_src()),
-             packet->internet_protocol()->ip_address_dst(),
-             std::stoi(packet->transport_layer()->port_dst()),
-             packet->realtime_transport_protocol()->payload_type(),
-             packet->realtime_transport_protocol()->ssrc()));
+         media_stream->set_canonical_ssrc(ssrc_chain_canonical_for_packet(*ssrc_chains_, packet));
       }
       media_streams_.push_back(media_stream);
    }
@@ -1481,14 +1283,7 @@ void session::set_ssrc_chains(const std::map<std::string, std::string>* chains) 
    for (auto it = media_streams_.begin(); it != media_streams_.end(); it++) {
       media_stream* stream = *it;
       if (!stream || stream->port_src().empty()) continue;
-      stream->set_canonical_ssrc(ssrc_chain_canonical(
-          *chains,
-          stream->ip_address_src(),
-          std::stoi(stream->port_src()),
-          stream->ip_address_dst(),
-          std::stoi(stream->port_dst()),
-          stream->payload_type(),
-          stream->ssrc()));
+      stream->set_canonical_ssrc(ssrc_chain_canonical(*chains, stream->ssrc_observation()));
    }
 }
 
@@ -1594,14 +1389,7 @@ void session::insert(class std::shared_ptr<packet> packet, double network_time, 
       }
       if (ssrc_chains_ && packet->internet_protocol() && packet->transport_layer())
       {
-         const std::string canonical = ssrc_chain_canonical(
-             *ssrc_chains_,
-             packet->internet_protocol()->ip_address_src(),
-             std::stoi(packet->transport_layer()->port_src()),
-             packet->internet_protocol()->ip_address_dst(),
-             std::stoi(packet->transport_layer()->port_dst()),
-             packet->realtime_transport_protocol()->payload_type(),
-             packet->realtime_transport_protocol()->ssrc());
+         const std::string canonical = ssrc_chain_canonical_for_packet(*ssrc_chains_, packet);
          for (auto it = media_streams_.begin(); it != media_streams_.end(); it++)
          {
             if ((*it)->ip_address_src() != packet->internet_protocol()->ip_address_src()) continue;
@@ -1621,14 +1409,7 @@ void session::insert(class std::shared_ptr<packet> packet, double network_time, 
    media_stream* media_stream = new class media_stream(packet, map_port_payload_type_codec_, map_media_type_payload_type_options_, id_, media_type, port_encrypted(get_port(media_type)), output_path_);
    if (NULL == media_stream) return;
    if (ssrc_chains_ && packet->internet_protocol() && packet->transport_layer()) {
-      media_stream->set_canonical_ssrc(ssrc_chain_canonical(
-          *ssrc_chains_,
-          packet->internet_protocol()->ip_address_src(),
-          std::stoi(packet->transport_layer()->port_src()),
-          packet->internet_protocol()->ip_address_dst(),
-          std::stoi(packet->transport_layer()->port_dst()),
-          packet->realtime_transport_protocol()->payload_type(),
-          packet->realtime_transport_protocol()->ssrc()));
+      media_stream->set_canonical_ssrc(ssrc_chain_canonical_for_packet(*ssrc_chains_, packet));
    }
    for (auto it = media_streams_.begin(); it != media_streams_.end(); it++) {
       if ((*it)->ip_address_src() == packet->internet_protocol()->ip_address_src() &&

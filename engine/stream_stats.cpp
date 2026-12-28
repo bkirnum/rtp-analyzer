@@ -3,7 +3,7 @@
 #include "Options.h"
 #include "audio_decode.hpp"
 #include "detect.hpp"
-#include "ssrc_chain.hpp"
+#include "capture_scan.hpp"
 #include "rtpmap.hpp"
 #include "Packet.h"
 #include "audio_utils.h"
@@ -27,13 +27,6 @@
 extern Options global_options_;
 
 namespace {
-
-struct SeenStream {
-  std::string dst_port;
-  std::set<std::string> payload_types;
-  std::map<std::string, std::string> sdp_codec_by_pt;
-  std::map<std::string, std::string> encoding_parameters_by_pt;
-};
 
 struct Resolved {
   std::string codec;
@@ -79,10 +72,7 @@ struct LiveStream {
   bool saw_delta = false;
   bool opus_toc_columns = false;
   tone_generator tone;
-  bool tone_active = false;
-  unsigned tone_timestamp = 0;
-  unsigned tone_event = 0;
-  unsigned tone_duration_prev = 0;
+  telephone_event_tracker tone_tracker;
   std::string csv;
   std::vector<uint8_t> media;
   size_t media_pos = 0;
@@ -117,26 +107,6 @@ const char* kSharedHeader =
 
 bool supported_link(int link_type) {
   return link_type == 0 || link_type == 1 || link_type == 12 || link_type == 113;
-}
-
-const uint8_t* udp_payload(const std::shared_ptr<packet>& parsed, size_t& size) {
-  size = 0;
-  auto udp = parsed->user_datagram_protocol();
-  if (!udp || !parsed->data()) return nullptr;
-  const size_t start = udp->start() + udp->size();
-  if (start > parsed->size()) return nullptr;
-  size = parsed->size() - start;
-  return parsed->data() + start;
-}
-
-bool is_stun(const uint8_t* payload, size_t size) {
-  return size >= 20 && payload[4] == 0x21 && payload[5] == 0x12 && payload[6] == 0xa4 && payload[7] == 0x42;
-}
-
-bool is_dtls(const uint8_t* payload, size_t size) {
-  if (size < 13) return false;
-  if (payload[0] < 20 || payload[0] > 25) return false;
-  return payload[1] == 0xfe && (payload[2] == 0xff || payload[2] == 0xfd || payload[2] == 0xfc);
 }
 
 int clock_rate_of(const std::string& codec) {
@@ -286,15 +256,8 @@ bool same_flow(const LiveStream& stream, const std::shared_ptr<packet>& parsed) 
 bool same_handover(const LiveStream& stream, const std::shared_ptr<packet>& parsed,
                    const std::map<std::string, std::string>& chains) {
   if (!same_endpoints(stream, parsed)) return false;
-  auto rtp = parsed->realtime_transport_protocol();
-  auto udp = parsed->user_datagram_protocol();
-  auto ip = parsed->internet_protocol();
-  if (!rtp || !udp || !ip) return false;
-  const std::string canonical = ssrc_chain_canonical(
-      chains, ip->ip_address_src(), std::stoi(udp->port_src()),
-      ip->ip_address_dst(), std::stoi(udp->port_dst()),
-      rtp->payload_type(), rtp->ssrc());
-  return !stream.canonical_ssrc.empty() && stream.canonical_ssrc == canonical;
+  const std::string canonical = ssrc_chain_canonical_for_packet(chains, parsed);
+  return !canonical.empty() && !stream.canonical_ssrc.empty() && stream.canonical_ssrc == canonical;
 }
 
 bool session_matches(const LiveSession& session, const std::shared_ptr<packet>& parsed) {
@@ -349,17 +312,9 @@ void append_telephone_audio(LiveStream& stream, const std::shared_ptr<packet>& p
   if (!parse_telephone_event(rtp->payload(), rtp->payload_size(), event)) return;
   append_telephone_csv(stream, event);
 
-  const unsigned timestamp = rtp->timestamp();
-  // A retransmitted first packet still has the marker bit. Restart only on a
-  // new timestamp or a new event code.
-  const bool new_event = !stream.tone_active || timestamp != stream.tone_timestamp ||
-                         event.event != stream.tone_event;
-  note_dtmf_event(stream, event, new_event);
-  if (new_event) {
-    stream.tone_duration_prev = 0;
-    stream.tone_active = true;
-    stream.tone_timestamp = timestamp;
-    stream.tone_event = event.event;
+  const telephone_event_step step = stream.tone_tracker.update(rtp->timestamp(), event);
+  note_dtmf_event(stream, event, step.new_event);
+  if (step.new_event) {
     double low = 0;
     double high = 0;
     if (dtmf_frequencies(event.event, low, high)) {
@@ -368,9 +323,7 @@ void append_telephone_audio(LiveStream& stream, const std::shared_ptr<packet>& p
     }
   }
 
-  unsigned delta = 0;
-  if (event.duration > stream.tone_duration_prev) delta = event.duration - stream.tone_duration_prev;
-  if (event.duration > stream.tone_duration_prev) stream.tone_duration_prev = event.duration;
+  const unsigned delta = step.duration_delta;
   if (delta == 0 || event.event > 15 || stream.resolved.media_kind != "audio") {
     stream.rtp_samples_last = 0;
     stream.samples_prev = 0;
@@ -394,7 +347,7 @@ void append_telephone_audio(LiveStream& stream, const std::shared_ptr<packet>& p
     }
   }
   size_t offset = stream.media_pos;
-  if (new_event && stream.rtp_time_normalized > 0) {
+  if (step.new_event && stream.rtp_time_normalized > 0) {
     offset = static_cast<size_t>(stream.rtp_time_normalized * sample_rate + 0.5) * static_cast<size_t>(channels) * 2u;
   }
   append_pcm(stream.media, stream.media_pos, frame.data(), frame.size(), offset);
@@ -490,9 +443,8 @@ void accept_packet(LiveStream& stream, const std::shared_ptr<packet>& parsed, do
   if (telephone) {
     append_telephone_audio(stream, parsed, packet_codec);
     stream.csv.push_back('\n');
-  } else if (stream.tone_active) {
-    stream.tone_active = false;
-    stream.tone_duration_prev = 0;
+  } else if (stream.tone_tracker.active()) {
+    stream.tone_tracker.reset();
   }
 
   stream.network_time_prev = network_time;
@@ -514,7 +466,7 @@ void accept_packet(LiveStream& stream, const std::shared_ptr<packet>& parsed, do
 
 }  // namespace
 
-bool resolve_packet_codec(const SeenStream& seen, const Resolved& item, const std::string& payload_type,
+bool resolve_packet_codec(const ScannedStream& seen, const Resolved& item, const std::string& payload_type,
                           std::string& codec, std::string& kind) {
   const auto sdp = seen.sdp_codec_by_pt.find(payload_type);
   if (sdp != seen.sdp_codec_by_pt.end() && !sdp->second.empty() &&
@@ -551,11 +503,7 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
     }
   }
 
-  std::map<std::string, SeenStream> seen;
-  std::map<std::string, std::map<std::string, std::string>> sdp_by_port;
-  std::map<std::string, std::map<std::string, std::string>> encoding_by_port;
-  std::map<std::string, bool> encrypted_ports;
-  std::vector<SsrcObservation> ssrc_observations;
+  CaptureScanner scanner;
   std::string read_error;
   const bool scanned = read_capture_buffer(data, size, [&](const CapturePacketView& view) {
     if (!read_error.empty()) return;
@@ -564,43 +512,16 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
       return;
     }
     auto parsed = std::make_shared<packet>(const_cast<uint8_t*>(view.data), view.size, 0, view.link_type);
-    if (auto sip = parsed->session_initiation_protocol()) {
-      if (sip->has_sdp()) {
-        std::map<std::string, std::map<std::string, std::string>> codecs;
-        std::map<std::string, std::map<std::string, std::map<std::string, std::string>>> options;
-        sip->codec_info(codecs, options);
-        for (const auto& port : codecs) sdp_by_port[port.first] = port.second;
-        for (const auto& port : sip->rtpmap_parameters()) encoding_by_port[port.first] = port.second;
-        for (const auto& entry : sip->map_port_encrypted()) encrypted_ports[entry.first] = entry.second;
-      }
-    }
-    auto rtp = parsed->realtime_transport_protocol();
-    auto udp = parsed->user_datagram_protocol();
-    auto ip = parsed->internet_protocol();
-    if (!rtp || !udp || !ip || rtp->version() != 2) return;
-    size_t payload_size = 0;
-    const uint8_t* payload = udp_payload(parsed, payload_size);
-    if (payload && (is_stun(payload, payload_size) || is_dtls(payload, payload_size))) return;
-    const std::string key = make_rtp_stream_key(ip->ip_address_src(), std::stoi(udp->port_src()),
-                                                ip->ip_address_dst(), std::stoi(udp->port_dst()), rtp->ssrc());
-    SeenStream& stream = seen[key];
-    stream.dst_port = udp->port_dst();
-    stream.payload_types.insert(rtp->payload_type());
-    ssrc_observations.push_back(SsrcObservation{
-        ip->ip_address_src(), std::stoi(udp->port_src()),
-        ip->ip_address_dst(), std::stoi(udp->port_dst()),
-        rtp->payload_type(), rtp->ssrc(), rtp->seq_num()});
+    scanner.observe_packet(parsed);
   }, read_error);
   if (!scanned || !read_error.empty()) {
     result.error = read_error.empty() ? "cannot read capture" : read_error;
     return result;
   }
-  for (auto& item : seen) {
-    const auto sdp = sdp_by_port.find(item.second.dst_port);
-    if (sdp != sdp_by_port.end()) item.second.sdp_codec_by_pt = sdp->second;
-    const auto parameters = encoding_by_port.find(item.second.dst_port);
-    if (parameters != encoding_by_port.end()) item.second.encoding_parameters_by_pt = parameters->second;
-  }
+  CaptureScanResult scan = scanner.finish();
+  auto& seen = scan.seen;
+  const auto& encrypted_ports = scan.encrypted_ports;
+  const auto& ssrc_chains = scan.ssrc_chains;
 
   std::map<std::string, Resolved> resolved;
   for (const StreamSelection& item : selection) {
@@ -660,7 +581,6 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
     resolved[item.key] = resolved_item;
   }
 
-  const std::map<std::string, std::string> ssrc_chains = ssrc_handover_chains(ssrc_observations);
   std::vector<LiveSession> sessions;
   std::vector<std::unique_ptr<LiveStream>> owned;
   int next_session = 0;
@@ -727,10 +647,7 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
       stream->dst_port = udp->port_dst();
       stream->ssrc = rtp->ssrc();
       stream->payload_type = rtp->payload_type();
-      stream->canonical_ssrc = ssrc_chain_canonical(
-          ssrc_chains, ip->ip_address_src(), std::stoi(udp->port_src()),
-          ip->ip_address_dst(), std::stoi(udp->port_dst()),
-          rtp->payload_type(), rtp->ssrc());
+      stream->canonical_ssrc = ssrc_chain_canonical_for_packet(ssrc_chains, parsed);
       for (LiveStream* existing : session->streams) {
         if (same_endpoints(*existing, parsed) && existing->payload_type == stream->payload_type) {
           stream->distinguish_ssrc = true;

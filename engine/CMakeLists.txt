@@ -23,7 +23,10 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Werror=switch>)
+  add_compile_options(
+    $<$<COMPILE_LANGUAGE:CXX>:-Werror=switch>
+    $<$<COMPILE_LANGUAGE:CXX>:-Werror=unused-const-variable>
+  )
 endif()
 
 find_package(PkgConfig REQUIRED)
@@ -160,6 +163,22 @@ add_test(
 add_test(
   NAME pcap_hygiene
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_pcap_hygiene.py"
+)
+add_test(
+  NAME pcap_builders
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_pcap_builders.py"
+)
+add_test(
+  NAME telephone_event
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_telephone_event.py"
+)
+add_test(
+  NAME ssrc_helpers
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_ssrc_helpers.py"
+)
+add_test(
+  NAME pages_sample
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_pages_sample.py"
 )
 add_test(
   NAME enforcement_gaps
