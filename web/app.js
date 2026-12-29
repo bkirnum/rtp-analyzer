@@ -361,7 +361,10 @@ async function detectFile(file) {
 }
 
 document.querySelector("#file").addEventListener("change", (event) => {
-  const file = event.target.files && event.target.files[0];
+  const input = event.target;
+  const file = input.files && input.files[0];
+  // Clear the control so choosing the same path again still fires change.
+  input.value = "";
   if (!file) return;
   detectFile(file).catch((error) => setStatus(error.message));
 });
