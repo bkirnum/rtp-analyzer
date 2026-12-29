@@ -22,12 +22,10 @@ void CG711Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* d
   int16_t* linear = reinterpret_cast<int16_t*>(data);
   if (!av_codec_context_ || !av_codec_parser_context_) {
     if (codec_ == "PCMU/8000") {
-      //ippsMuLawToLin_8u16s(payload, (short*)data, payload_size);
       for (auto i = 0; i < payload_size; i++) {
         linear[i] = g711_ulaw_to_linear[payload[i]];
       }
     } else {
-      //ippsALawToLin_8u16s(payload, (short*)data, payload_size);
       for (auto i = 0; i < payload_size; i++) {
         linear[i] = g711_alaw_to_linear[payload[i]];
       }

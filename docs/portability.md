@@ -44,22 +44,6 @@ Mac-only pieces:
 
 FFmpeg's `evrc` name is not a stock libavcodec decoder. That shows up at runtime (`avcodec_find_decoder_by_name` returns null), not at compile time.
 
-## Dialogic DSP framework
-
-No Dialogic headers or libraries are in the tree (nothing like `g723api.h`, `gsmamrapi.h`, `ilbcapi.h`, or `usc.h`), and nothing is linked against a Dialogic DSP framework. The live decode path is FFmpeg plus the G.711 tables. The following disabled remnants were left in place:
-
-- `G723Obj.cpp`, inside `#if 0`: `g723Params`, `G723_VADON`, and a comment `G723_FRM_VOICE`. That is the shape of the old Dialogic/Intel G.723.1 codec API.
-- `iLBCObj.cpp`, inside `#if 0`: `params_.bitRate` with `ILBC_BITRATE_13300` and `ILBC_BITRATE_15200`.
-- `G711Obj.cpp`: commented `ippsMuLawToLin_8u16s` / `ippsALawToLin_8u16s`.
-- `SessionObj.cpp`, inside `#if 0`: `IppStatus`, `ippsAbs_16s`, `ippsMean_16s_Sfs`.
-- `ContainerWAV.cpp`: commented `ippsInterleave_16s` and `ippsSwapBytes_16u_I`.
-
-Those `ipps*` calls are Intel IPP, which the Dialogic media stack was built on. They are comments or `#if 0`, not compiled, and the IPP headers are not present.
-
-`GSMAMRObj.cpp` has a large `#if 0` block of AMR frame-size and bit-reordering tables. That is disabled 3GPP-style reordering data, not a Dialogic header.
-
-`pcap_parser.hpp` comments that mention `dialog.sample_rate_value_` are a UI dialog, not Dialogic Corporation. A commented `WaitForSingleObject` in `pcap_parser.cpp` is a Windows leftover.
-
 ## Xcode project after the move
 
 Checked without opening Xcode:
