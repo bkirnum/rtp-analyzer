@@ -83,7 +83,7 @@ def split_csv(line):
 
 
 def csv_files(directory):
-    return sorted(path for path in directory.iterdir() if path.suffix == ".csv" and path.name != "mitigation.csv")
+    return sorted(path for path in directory.iterdir() if path.suffix == ".csv" and path.name not in ("mitigation.csv", "rtcp.csv"))
 
 
 def process_native(tool, blob, streams, out):

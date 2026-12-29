@@ -2,6 +2,7 @@
 
 #include "mitigation.hpp"
 #include "process.hpp"
+#include "rtcp.hpp"
 
 #include <cstdint>
 #include <string>
@@ -55,6 +56,7 @@ struct StreamSummary {
   int wav_sample_rate = 0;
   int wav_channels = 0;
   MitigationReport mitigation;
+  RtcpReport rtcp;
   std::vector<DtmfEvent> dtmf_events;
 };
 

@@ -234,6 +234,8 @@ The browser process result is one object with `error` and `streams`. `rtp_proces
 | mitigation | Loss-mitigation report. See [Loss mitigation](#loss-mitigation). Absent only on a build from before this report existed. |
 | mitigation_csv | The per-loss table for this stream, including its header. The browser offers it as a separate download. |
 | dtmf_events | Detected DTMF digits on this stream. Each entry has `event` (0–15), `digit` (`0`–`9`, `*`, `#`, `A`–`D`), `volume` (0–63), `duration` in RTP timestamp units, and `end` when an end-of-event packet arrived. Repeated end packets update the same entry and do not start another digit. The browser lists these on the stream summary. Empty when the stream carried no telephone-event. |
+| rtcp | RTCP summary and timeline for this stream. See [RTCP](#rtcp). |
+| rtcp_csv | The RTCP timeline for this stream, including its header. The browser offers it as a separate download. |
 
 ## Loss mitigation
 
@@ -483,3 +485,27 @@ A plot series `kind` is `"line"` (the default), `"markers"`, or `"stems"`. Set `
 Set `modes` to `[{id, label, plots}]` when one chart has more than one view. The jitter chart does this for video frames. The mode buttons show when there are two or more modes. Set `focus` to `{x0, x1}` to open the chart zoomed to that span. The event list does this when a row is clicked. Drag-select, pinch, and the wheel live in the canvas. The wheel and a pinch zoom only while that chart is active, so a plain scroll still moves the page.
 
 To chart a CSV column that is not in the list above, add the header text to `COLUMN_FIELDS` in `web/charts.js`. The header has to match the engine, including the two spaces before `Network Time Delta Normalized Sum (s)`. A column that is not listed is ignored. The video-only columns are in that category today.
+
+## RTCP
+
+The per-packet CSV columns stay the same. RTCP is a separate report so older readers of those columns keep working.
+
+`rtp_process` writes two extra files in the output directory:
+
+- `rtcp.json` — one object per selected stream.
+- `rtcp.csv` — one row per correlated RTCP marker. Its header is `Stream Key, Time (s), Kind, Media SSRC, Fraction Lost, Cumulative Lost, Reported Jitter, RTT (s), Detail`.
+
+The browser process JSON puts the same object on `rtcp` and the same table on `rtcp_csv`. The stream summary shows the counts. The **RTCP** chart reads `rtcp`, not a new per-packet CSV column.
+
+A report is correlated to a stream when its media SSRC is the SSRC in that stream's key. Sender reports match the sender SSRC. Receiver-report blocks match the source SSRC in the block. PLI and Generic NACK match the media SSRC. FIR matches the SSRC in each feedback control entry. An empty receiver report has no source SSRC, so it is not attached to a stream.
+
+Round-trip time follows RFC 3550. The arrival time of the receiver report is written as the middle 32 bits of an NTP timestamp taken from the capture clock. RTT is that value, minus LSR, minus DLSR, divided by 65536. A block with LSR 0 does not produce an RTT sample. The capture clock and the sender's NTP clock have to be the same clock for that number to be a real round trip. Receiver-reported fraction lost is the last block's fraction divided by 256. Cumulative lost is the 24-bit signed count from that block. Reported jitter stays in RTP timestamp units, and the millisecond value divides by the stream clock rate.
+
+| Field | Meaning |
+| --- | --- |
+| packets | RTCP packets correlated to this stream. |
+| sender_reports, receiver_reports | SR packets from this SSRC, and RR packets with a block for this SSRC. |
+| pli, fir, nack | PLI, FIR, and Generic NACK packets for this SSRC. |
+| have_rtt, rtt_count, rtt_last_seconds, rtt_min_seconds, rtt_max_seconds | RTT samples from report blocks with a nonzero LSR. |
+| have_receiver_report, fraction_lost, cumulative_lost, reported_jitter, reported_jitter_ms | The last report block for this SSRC. |
+| markers | Timeline rows: `sr`, `rr`, `rtt`, `pli`, `fir`, and `nack`. `time_seconds` is seconds since the first packet of the capture. |

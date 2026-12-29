@@ -222,6 +222,21 @@ function renderResults(documentResult) {
     addStat(list, "Drift", formatNumber(stream.drift_seconds, 6) + " s");
     addStat(list, "Average bitrate", formatNumber(stream.average_bitrate_kbps, 2) + " kbps");
     addStat(list, "Payload", String(stream.payload_bytes) + " bytes");
+    const rtcp = stream.rtcp;
+    if (rtcp) {
+      addStat(list, "RTCP packets", String(rtcp.packets || 0));
+      addStat(list, "Sender reports", String(rtcp.sender_reports || 0));
+      addStat(list, "Receiver reports", String(rtcp.receiver_reports || 0));
+      addStat(list, "PLI / FIR / NACK", String(rtcp.pli || 0) + " / " + String(rtcp.fir || 0) + " / " + String(rtcp.nack || 0));
+      if (rtcp.have_rtt) {
+        addStat(list, "RTT", formatNumber(rtcp.rtt_last_seconds, 6) + " s (" + String(rtcp.rtt_count || 0) + " samples)");
+      }
+      if (rtcp.have_receiver_report) {
+        addStat(list, "Receiver fraction lost", formatNumber(rtcp.fraction_lost, 6));
+        addStat(list, "Receiver cumulative lost", String(rtcp.cumulative_lost));
+        addStat(list, "Receiver jitter", String(rtcp.reported_jitter) + " RTP clock (" + formatNumber(rtcp.reported_jitter_ms, 3) + " ms)");
+      }
+    }
     const dtmf = Array.isArray(stream.dtmf_events) ? stream.dtmf_events : [];
     if (dtmf.length) {
       const digits = dtmf.map((event) => {
@@ -258,6 +273,15 @@ function renderResults(documentResult) {
     csv.textContent = "Download CSV";
     csv.addEventListener("click", () => downloadBlob(stream.csv_name, new Blob([stream.csv], { type: "text/csv" })));
     downloads.appendChild(csv);
+    if (stream.rtcp_csv) {
+      const rtcpCsv = document.createElement("button");
+      rtcpCsv.type = "button";
+      rtcpCsv.textContent = "Download RTCP CSV";
+      rtcpCsv.addEventListener("click", () => {
+        downloadBlob("rtcp.csv", new Blob([stream.rtcp_csv], { type: "text/csv" }));
+      });
+      downloads.appendChild(rtcpCsv);
+    }
     if (stream.mitigation_csv) {
       const mitigationCsv = document.createElement("button");
       mitigationCsv.type = "button";
