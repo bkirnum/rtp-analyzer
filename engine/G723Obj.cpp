@@ -13,14 +13,8 @@
 #include "MediaExtractors.h"
 
 CG723Obj::CG723Obj(std::shared_ptr<packet> packet, std::string& codec, std::map<std::string, std::string>& options) : media_extractor_audio(packet, codec, options) {
-  frame_size_ = 24; // G723_FRM_VOICE;
+  frame_size_ = 24;
   frame_rate_ = 30.0;
-#if 0
-  g723Params.mode.encode    = 0;             // Decoder only
-  g723Params.mode.vad       = G723_VADON;    // VAD parameter used in algorithm alloc
-  g723Params.mode.hf        = 1;             // High Pass Filter enabled
-  g723Params.mode.pf        = 1;             // Post-filter enabled (decode only)
-#endif
 }
 
 #define VADFlag(p) ((*(char*)((p))&0x02)>>1)

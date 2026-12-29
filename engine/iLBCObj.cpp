@@ -19,20 +19,6 @@
 #define NO_OF_BYTES_30MS   50
 
 CiLBCObj::CiLBCObj(std::shared_ptr<packet> packet, std::string& codec, std::map<std::string, std::string>& options) : media_extractor_audio(packet, codec, options) {
-#if 0
-  int mode = 0;
-
-  if (options_.count("mode")) mode = stoi(options_["mode"]);
-  if (mode == 30) {
-    frame_rate_     = 30.0;
-    frame_size_     = NO_OF_BYTES_30MS;
-    params_.bitRate = ILBC_BITRATE_13300;
-  } else {
-    frame_rate_     = 20.0;
-    frame_size_     = NO_OF_BYTES_20MS;
-    params_.bitRate = ILBC_BITRATE_15200;
-  }
-#endif
 }
 
 //int CiLBCObj::GetRTPSamplesPerFrame()

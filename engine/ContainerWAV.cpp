@@ -75,7 +75,6 @@ void ContainerWAVWriter::WriteData(const unsigned char* data, unsigned int a_uiS
 void ContainerWAVWriter::WriteData(const unsigned char* data[], unsigned int a_uiSize, int a_iNumChannels) {
   if ((file_header_.NumChannels > 1) && (file_header_.NumChannels == a_iNumChannels)) {
    //int l_iNumSamples = (a_uiSize / (m_FileHeader.BitsPerSample / 8));
-   //IppStatus l_Status = ippsInterleave_16s((const Ipp16s**)data, a_iNumChannels, l_iNumSamples, (Ipp16s*)&m_InterleaveBuffer[0]);
   }
   file_header_.SubChunk2Size += a_uiSize;
   file_media_.write((const char*)&interleave_buffer_[0], a_uiSize * a_iNumChannels);
@@ -144,7 +143,6 @@ unsigned int ContainerWAVReader::ReadData(short* data, unsigned int a_uiSize) {
     l_uiSizeRead = l_uiSizeAvailable;
   }
   file_media_.read((char*)data, l_uiSizeRead);
-  //IppStatus l_Status = ippsSwapBytes_16u_I((Ipp16u*)data, (l_uiSizeRead / sizeof(short)));
   data_size_read_ += l_uiSizeRead;
   return (l_uiSizeRead / sizeof(short));
 }

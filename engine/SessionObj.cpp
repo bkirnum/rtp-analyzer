@@ -837,15 +837,6 @@ void media_stream::ProcessAudio(std::shared_ptr<packet> packet) {
          media_extractor_audio_->get_media(payload, payload_size, &media_buffer_[0], data_size_);
 #endif
          media_extractor_audio_->SetRTPSamplesLastPacket(data_size_ >> 1);
-#if 0
-         if (data_size > 0)
-         {
-            IppStatus status;
-            int16_t linear_array[5000];
-            status = ippsAbs_16s((const int16_t*)&media_buffer_[media_buffer_offset - data_size], (int16_t*)&linear_array[0], (data_size >> 1));
-            status = ippsMean_16s_Sfs((const int16_t*)&linear_array[0], (data_size >> 1), &mean, 0);
-         }
-#endif
       }
       //Add to silence processing?
       if (is_comfort_noise)
