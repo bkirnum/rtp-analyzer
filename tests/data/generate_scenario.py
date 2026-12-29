@@ -462,6 +462,65 @@ def check_picture(picture, index, payload):
     return [check_layer(picture, label, payload)]
 
 
+def check_feedback(item, label, picture_count, extra_fields):
+    if not isinstance(item, dict):
+        die("%s must be an object" % label)
+    allowed = {"after_frame", "delay_us", "sender_ssrc"} | set(extra_fields)
+    unknown = set(item) - allowed
+    if unknown:
+        die("%s has unknown fields: %s" % (label, ", ".join(sorted(unknown))))
+    for name in ("after_frame", "delay_us", "sender_ssrc"):
+        if name not in item:
+            die("%s is missing %s" % (label, name))
+    after = require_int(item["after_frame"], label + " after_frame", 0, picture_count - 1)
+    delay = require_int(item["delay_us"], label + " delay_us", 1)
+    sender = require_int(item["sender_ssrc"], label + " sender_ssrc", 0, 0xFFFFFFFF)
+    parsed = {"after_frame": after, "delay_us": delay, "sender_ssrc": sender}
+    for name in extra_fields:
+        if name not in item:
+            die("%s is missing %s" % (label, name))
+        parsed[name] = require_int(item[name], label + " " + name, 0, 65535 if name != "seq_nr" else 255)
+    return parsed
+
+
+def check_rtcp_rr(item, label):
+    if not isinstance(item, dict):
+        die("%s must be an object" % label)
+    allowed = {
+        "delay_us", "dlsr_us", "fraction_lost", "cumulative_lost", "jitter", "sender_ssrc",
+    }
+    unknown = set(item) - allowed - {"ntp_skew_us"}
+    if unknown:
+        die("%s has unknown fields: %s" % (label, ", ".join(sorted(unknown))))
+    for name in allowed:
+        if name not in item:
+            die("%s is missing %s" % (label, name))
+    skew = 0
+    if "ntp_skew_us" in item:
+        skew = item["ntp_skew_us"]
+        if isinstance(skew, bool) or not isinstance(skew, int):
+            die("%s ntp_skew_us must be an integer" % label)
+    delay = require_int(item["delay_us"], label + " delay_us", 1)
+    dlsr = require_int(item["dlsr_us"], label + " dlsr_us", 0)
+    if dlsr >= delay:
+        die("%s dlsr_us must be shorter than delay_us" % label)
+    fraction = require_int(item["fraction_lost"], label + " fraction_lost", 0, 255)
+    cumulative = item["cumulative_lost"]
+    if isinstance(cumulative, bool) or not isinstance(cumulative, int) or not -0x800000 <= cumulative <= 0x7FFFFF:
+        die("%s cumulative_lost must be a 24-bit signed integer" % label)
+    jitter = require_int(item["jitter"], label + " jitter", 0, 0xFFFFFFFF)
+    sender = require_int(item["sender_ssrc"], label + " sender_ssrc", 0, 0xFFFFFFFF)
+    return {
+        "delay_us": delay,
+        "dlsr_us": dlsr,
+        "fraction_lost": fraction,
+        "cumulative_lost": cumulative,
+        "jitter": jitter,
+        "sender_ssrc": sender,
+        "ntp_skew_us": skew,
+    }
+
+
 def check_pli(pli, label, picture_count):
     if not isinstance(pli, dict):
         die("%s must be an object" % label)
@@ -635,6 +694,7 @@ def check_stream(stream, index, sdp):
         "extension", "mid", "rid", "rtcp_mux", "rr_ssrc", "proto",
         "crypto", "fingerprint", "associate", "group",
         "impairment", "from_mitigation", "padding",
+        "rtcp_rr", "fir", "nack",
     }
     unknown = set(stream) - fields
     if unknown:
@@ -703,6 +763,9 @@ def check_stream(stream, index, sdp):
     picture_group = ()
     drop_frames = set()
     pli = None
+    fir = None
+    nack = None
+    rtcp_rr = None
     if framed:
         if stream["media"] != "video":
             die("%s frames are video" % label)
@@ -778,6 +841,10 @@ def check_stream(stream, index, sdp):
                     later = True
             if not later:
                 die("%s PLI must be followed by a key frame" % label)
+        if "fir" in stream:
+            fir = check_feedback(stream["fir"], label + " fir", len(frames), ("seq_nr",))
+        if "nack" in stream:
+            nack = check_feedback(stream["nack"], label + " nack", len(frames), ("pid", "blp"))
         if any(len(picture) > 1 and any(layer["gap_us"] not in (None, 0) for layer in picture) for picture in frames):
             die("%s packet gap inside an SVC picture would interleave the layers" % label)
     elif segmented:
@@ -853,6 +920,10 @@ def check_stream(stream, index, sdp):
         die("%s rtcp_mux must be a boolean" % label)
     if rtcp_mux and rtcp_sr:
         die("%s rtcp_mux sends the reports on the media ports" % label)
+    if "rtcp_rr" in stream:
+        if not rtcp_sr:
+            die("%s rtcp_rr needs rtcp_sr so the receiver report can echo that sender report" % label)
+        rtcp_rr = check_rtcp_rr(stream["rtcp_rr"], label + " rtcp_rr")
     rr_ssrc = None
     if rtcp_mux:
         if "rr_ssrc" not in stream:
@@ -929,6 +1000,9 @@ def check_stream(stream, index, sdp):
         "packet_gap_us": packet_gap_us,
         "drop_frames": drop_frames,
         "pli": pli,
+        "fir": fir,
+        "nack": nack,
+        "rtcp_rr": rtcp_rr,
         "spatial_sizes": spatial_sizes,
         "picture_group": picture_group,
         "pli_offset": None,
@@ -1628,12 +1702,16 @@ def build(scenario, entry, seed):
             die("two streams share a 5-tuple")
         seen_ports[claim] = stream["key"]
         rtcp_src = rtcp_dst = None
-        if stream["rtcp_sr"] or stream["pli"]:
+        if stream["rtcp_sr"] or stream["pli"] or stream["fir"] or stream["nack"] or stream["rtcp_rr"]:
             rtcp_users += 1
             rtcp_ports = port_pair(entry, "rtcp", "scenarios.%s.ports.rtcp" % scenario["name"])
             rtcp_src, rtcp_dst = rtcp_ports
         if stream["pli"] and stream["pli"]["sender_ssrc"] == endpoint["ssrc"]:
             die("%s PLI sender SSRC is the media SSRC" % stream["key"])
+        for kind in ("fir", "nack", "rtcp_rr"):
+            item = stream[kind]
+            if item and item["sender_ssrc"] == endpoint["ssrc"]:
+                die("%s %s sender SSRC is the media SSRC" % (stream["key"], kind))
         stream["endpoint"] = endpoint
         stream["sdp"] = scenario["sdp"]
         stream["rtcp_src"] = rtcp_src
@@ -1755,7 +1833,8 @@ def build(scenario, entry, seed):
         elapsed = sr_ts - epoch - lead
         slots = elapsed // stream["ptime_us"]
         rtp_timestamp = (slots * stream["timestamp_step"]) & 0xFFFFFFFF
-        ntp_sec, ntp_frac = ntp_pair(sr_ts)
+        skew = stream["rtcp_rr"]["ntp_skew_us"] if stream["rtcp_rr"] else 0
+        ntp_sec, ntp_frac = ntp_pair(sr_ts + skew)
         report = packets.rtcp_sender_report(
             endpoint["ssrc"],
             ntp_sec,
@@ -1773,6 +1852,29 @@ def build(scenario, entry, seed):
             "dport": stream["rtcp_dst"],
             "payload": report,
         })
+        if stream["rtcp_rr"]:
+            rr = stream["rtcp_rr"]
+            lsr = ((ntp_sec & 0xFFFF) << 16) | (ntp_frac >> 16)
+            dlsr = (rr["dlsr_us"] * 65536) // 1_000_000
+            highest = (stream["seq_start"] + stream["packets"] - 1) & 0xFFFFFFFF
+            units.append({
+                "ts": sr_ts + rr["delay_us"],
+                "tie": 2,
+                "src": endpoint["dst_ip"],
+                "dst": endpoint["src_ip"],
+                "sport": stream["rtcp_dst"],
+                "dport": stream["rtcp_src"],
+                "payload": packets.rtcp_receiver_report_block(
+                    rr["sender_ssrc"],
+                    endpoint["ssrc"],
+                    rr["fraction_lost"],
+                    rr["cumulative_lost"],
+                    highest,
+                    rr["jitter"],
+                    lsr,
+                    dlsr,
+                ),
+            })
     for stream in streams:
         if not stream["pli"]:
             continue
@@ -1787,6 +1889,41 @@ def build(scenario, entry, seed):
             "sport": stream["rtcp_dst"],
             "dport": stream["rtcp_src"],
             "payload": packets.rtcp_pli(stream["pli"]["sender_ssrc"], endpoint["ssrc"]),
+        })
+    for stream in streams:
+        if not stream["fir"]:
+            continue
+        endpoint = stream["endpoint"]
+        offset = stream["fir"]["after_frame"] * stream["frame_us"] + stream["fir"]["delay_us"]
+        units.append({
+            "ts": epoch + lead + offset,
+            "tie": 2,
+            "src": endpoint["dst_ip"],
+            "dst": endpoint["src_ip"],
+            "sport": stream["rtcp_dst"],
+            "dport": stream["rtcp_src"],
+            "payload": packets.rtcp_fir(
+                stream["fir"]["sender_ssrc"], endpoint["ssrc"], stream["fir"]["seq_nr"]
+            ),
+        })
+    for stream in streams:
+        if not stream["nack"]:
+            continue
+        endpoint = stream["endpoint"]
+        offset = stream["nack"]["after_frame"] * stream["frame_us"] + stream["nack"]["delay_us"]
+        units.append({
+            "ts": epoch + lead + offset,
+            "tie": 2,
+            "src": endpoint["dst_ip"],
+            "dst": endpoint["src_ip"],
+            "sport": stream["rtcp_dst"],
+            "dport": stream["rtcp_src"],
+            "payload": packets.rtcp_nack(
+                stream["nack"]["sender_ssrc"],
+                endpoint["ssrc"],
+                stream["nack"]["pid"],
+                stream["nack"]["blp"],
+            ),
         })
     for stream in streams:
         if not stream["rtcp_mux"]:

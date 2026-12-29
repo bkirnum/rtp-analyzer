@@ -649,7 +649,7 @@ def check_cli(rtp_process, blob, stream_key):
         )
         if result.returncode != 0:
             return fail(result.stderr or result.stdout)
-        media = [path for path in out.iterdir() if path.suffix == ".csv" and path.name != "mitigation.csv"]
+        media = [path for path in out.iterdir() if path.suffix == ".csv" and path.name not in ("mitigation.csv", "rtcp.csv")]
         if len(media) != 1:
             return fail("expected one media csv, got " + " ".join(path.name for path in out.iterdir()))
         header = media[0].read_text(errors="replace").splitlines()[0]

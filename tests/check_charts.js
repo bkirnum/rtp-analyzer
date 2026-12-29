@@ -157,6 +157,34 @@ test("mitigation chart marks recoveries and splits a loss burst", () => {
   assert.ok(bare.summary.indexOf("No mitigation report") !== -1);
 });
 
+test("rtcp chart marks RTT and keyframe requests", () => {
+  const stream = {
+    media_kind: "audio",
+    rtcp: {
+      sender_reports: 1,
+      receiver_reports: 1,
+      pli: 1,
+      fir: 0,
+      nack: 0,
+      have_rtt: true,
+      rtt_last_seconds: 0.064377,
+      markers: [
+        { kind: "rtt", time_seconds: 0.26, rtt_seconds: 0.064377 },
+        { kind: "pli", time_seconds: 0.145, detail: "picture loss indication" },
+      ],
+    },
+  };
+  const built = charts.chartsFor(stream).find((item) => item.id === "rtcp").build(stream, []);
+  assert.ok(built.summary.indexOf("RTT 0.064377") !== -1);
+  assert.strictEqual(built.plots[0].series[0].points.length, 1);
+  assert.strictEqual(built.plots[0].series[1].points.length, 1);
+  const bare = charts.chartsFor({ media_kind: "audio" }).find((item) => item.id === "rtcp").build(
+    { media_kind: "audio" },
+    [],
+  );
+  assert.ok(bare.summary.indexOf("No RTCP report") !== -1);
+});
+
 test("zoom, ticks, and nearest point", () => {
   assert.deepStrictEqual(chart.zoomRange(0, 10, 5, 0.5), [2.5, 7.5]);
   assert.strictEqual(chart.niceStep(10, 5), 2);
@@ -201,7 +229,7 @@ test("registry filters by media and replaces by id", () => {
   charts.unregisterChart(id);
   assert.deepStrictEqual(
     charts.chartsFor({ media_kind: "audio" }).map((item) => item.id),
-    ["rtp-vs-capture", "sequence-gaps", "jitter", "mitigation"],
+    ["rtp-vs-capture", "sequence-gaps", "jitter", "mitigation", "rtcp"],
   );
 });
 

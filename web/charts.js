@@ -1049,6 +1049,63 @@
     build: buildMitigationChart,
   });
 
+  function buildRtcpChart(stream) {
+    const report = stream && stream.rtcp;
+    const markers = report && Array.isArray(report.markers) ? report.markers : [];
+    if (!report) {
+      return {
+        summary: "No RTCP report on this stream.",
+        caption: "RTCP is a separate report on the process result. The per-packet CSV columns are unchanged.",
+        plots: [{
+          xLabel: "Capture time (s)",
+          yLabel: "RTT (s)",
+          series: [{ name: "RTT", color: COLOR.rtp, kind: "markers", points: [] }],
+        }],
+      };
+    }
+    const rtt = markers.filter((marker) => marker.kind === "rtt").map((marker) => ({
+      x: Number(marker.time_seconds) || 0,
+      y: Number(marker.rtt_seconds) || 0,
+      note: "RTT " + String(marker.rtt_seconds) + " s",
+    }));
+    const keyframes = markers.filter((marker) => marker.kind === "pli" || marker.kind === "fir").map((marker) => ({
+      x: Number(marker.time_seconds) || 0,
+      y: 0,
+      note: marker.kind.toUpperCase(),
+    }));
+    const nacks = markers.filter((marker) => marker.kind === "nack").map((marker) => ({
+      x: Number(marker.time_seconds) || 0,
+      y: 0,
+      note: marker.detail || "NACK",
+    }));
+    const summary = "SR " + (report.sender_reports || 0)
+      + " · RR " + (report.receiver_reports || 0)
+      + " · PLI " + (report.pli || 0)
+      + " · FIR " + (report.fir || 0)
+      + " · NACK " + (report.nack || 0)
+      + (report.have_rtt ? " · RTT " + Number(report.rtt_last_seconds).toFixed(6) + " s" : "");
+    return {
+      summary: summary,
+      caption: "RTT points are RFC 3550 round-trip times from a receiver report that echoes a sender report. Keyframe markers are PLI and FIR. NACK markers are Generic NACK packets for this SSRC. Times are seconds since the first packet of the capture.",
+      plots: [{
+        xLabel: "Capture time (s)",
+        yLabel: "RTT (s)",
+        series: [
+          { name: "RTT", color: COLOR.rtp, kind: "markers", points: rtt },
+          { name: "Keyframe request", color: COLOR.loss, kind: "markers", points: keyframes },
+          { name: "NACK", color: COLOR.reorder, kind: "markers", points: nacks },
+        ],
+      }],
+    };
+  }
+
+  registerChart({
+    id: "rtcp",
+    title: "RTCP",
+    appliesTo: appliesToMedia(["audio", "video"]),
+    build: buildRtcpChart,
+  });
+
   function renderer() {
     if (typeof module === "object" && module.exports) return require("./chart.js");
     return root.RtpChart;

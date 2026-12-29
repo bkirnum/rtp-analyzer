@@ -1,0 +1,31 @@
+{
+  "name": "rtcp_rtt",
+  "description": "PCMU with one RTCP sender report and one receiver report that echoes it. The receiver report arrives 80 ms after the sender report and carries a 15.625 ms DLSR, so the capture-time round-trip time is 0.064375 s. The report block also carries fraction lost 32/256, cumulative lost 2, and jitter 16 at the 8 kHz clock. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 31,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "PCMU",
+      "clock_rate": 8000,
+      "payload_type": 0,
+      "packets": 8,
+      "ptime_us": 20000,
+      "timestamp_step": 160,
+      "payload_bytes": 160,
+      "payload": "opaque",
+      "seq_start": 1000,
+      "rtcp_sr": true,
+      "rtcp_rr": {
+        "delay_us": 80000,
+        "dlsr_us": 15625,
+        "fraction_lost": 32,
+        "cumulative_lost": 2,
+        "jitter": 16,
+        "sender_ssrc": 235208706
+      }
+    }
+  ]
+}

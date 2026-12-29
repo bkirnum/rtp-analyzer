@@ -56,7 +56,7 @@ def main() -> int:
         if len(streams) != 2:
             return fail("expected 2 wasm streams, got %s" % len(streams))
         by_name = {item["csv_name"]: item for item in streams}
-        csvs = sorted(path for path in out.iterdir() if path.suffix == ".csv" and path.name != "mitigation.csv")
+        csvs = sorted(path for path in out.iterdir() if path.suffix == ".csv" and path.name not in ("mitigation.csv", "rtcp.csv"))
         pcms = sorted(path for path in out.iterdir() if path.name.endswith(".i16lin.pcm"))
         if len(csvs) != 2 or len(pcms) != 2:
             return fail("native outputs: " + " ".join(path.name for path in out.iterdir()))

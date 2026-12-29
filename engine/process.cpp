@@ -3,6 +3,8 @@
 #include "detect.hpp"
 #include "capture_scan.hpp"
 #include "mitigation.hpp"
+#include "rtcp.hpp"
+#include "rtpmap.hpp"
 #include "Options.h"
 #include "Packet.h"
 #include "SessionObj.h"
@@ -289,6 +291,42 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
     }
     json_out << mitigation_reports_json(reports);
     csv_out << mitigation_reports_csv(reports);
+  }
+
+  {
+    std::ifstream input(request.capture_path, std::ios::binary);
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), {});
+    std::vector<RtcpStreamRef> rtcp_streams;
+    rtcp_streams.reserve(request.streams.size());
+    for (const StreamSelection& selection : request.streams) {
+      RtcpStreamRef ref;
+      ref.key = selection.key;
+      rtcp_key_ssrc(selection.key, ref.ssrc);
+      const auto item = resolved.find(selection.key);
+      if (item != resolved.end()) {
+        RtpmapEncoding encoding;
+        if (parse_rtpmap_encoding(item->second.codec, encoding) && encoding.clock_rate > 0) {
+          ref.clock_rate = encoding.clock_rate;
+        }
+      }
+      rtcp_streams.push_back(ref);
+    }
+    std::string rtcp_error;
+    const std::vector<RtcpReport> reports = analyze_rtcp(bytes.data(), bytes.size(), rtcp_streams, rtcp_error);
+    if (!rtcp_error.empty()) {
+      result.error = rtcp_error;
+      return result;
+    }
+    const std::filesystem::path json_path = output_path / "rtcp.json";
+    const std::filesystem::path csv_path = output_path / "rtcp.csv";
+    std::ofstream json_out(json_path);
+    std::ofstream csv_out(csv_path);
+    if (!json_out || !csv_out) {
+      result.error = "cannot write RTCP report";
+      return result;
+    }
+    json_out << rtcp_reports_json(reports);
+    csv_out << rtcp_reports_csv(reports);
   }
 
   for (const StreamSelection& selection : request.streams) {

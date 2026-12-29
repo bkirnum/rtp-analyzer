@@ -185,6 +185,46 @@ def rtcp_receiver_report(ssrc):
     return packet
 
 
+def rtcp_receiver_report_block(
+    sender_ssrc, media_ssrc, fraction_lost, cumulative_lost, highest_seq, jitter, lsr, dlsr
+):
+    """RTCP RR with one report block (RFC 3550). Thirty-two bytes, length 7."""
+    for value, label, limit in (
+        (sender_ssrc, "RR sender SSRC", 0xFFFFFFFF),
+        (media_ssrc, "RR media SSRC", 0xFFFFFFFF),
+        (fraction_lost, "fraction lost", 255),
+        (highest_seq, "extended highest sequence", 0xFFFFFFFF),
+        (jitter, "reported jitter", 0xFFFFFFFF),
+        (lsr, "LSR", 0xFFFFFFFF),
+        (dlsr, "DLSR", 0xFFFFFFFF),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= limit:
+            raise ValueError("%s is out of range" % label)
+    if isinstance(cumulative_lost, bool) or not isinstance(cumulative_lost, int):
+        raise ValueError("cumulative lost must be an integer")
+    if not -0x800000 <= cumulative_lost <= 0x7FFFFF:
+        raise ValueError("cumulative lost does not fit in 24 bits")
+    lost = cumulative_lost & 0xFFFFFF
+    packet = struct.pack(
+        ">BBHII BBH IIII",
+        0x81,
+        201,
+        7,
+        sender_ssrc & 0xFFFFFFFF,
+        media_ssrc & 0xFFFFFFFF,
+        fraction_lost,
+        (lost >> 16) & 0xFF,
+        lost & 0xFFFF,
+        highest_seq & 0xFFFFFFFF,
+        jitter & 0xFFFFFFFF,
+        lsr & 0xFFFFFFFF,
+        dlsr & 0xFFFFFFFF,
+    )
+    if len(packet) != 32:
+        raise ValueError("RTCP RR with one block must be 32 bytes")
+    return packet
+
+
 def rtx_payload(original_seq, payload):
     """RFC 4588: the original sequence number, then the original payload."""
     if isinstance(original_seq, bool) or not isinstance(original_seq, int):
@@ -655,6 +695,58 @@ def h264_idr_access_unit(body, max_packet):
     if len(stap) > max_packet:
         raise ValueError("STAP-A does not fit in one packet")
     return [stap] + h264_fu_a(body, max_packet)
+
+
+def rtcp_fir(sender_ssrc, media_ssrc, seq_nr):
+    """PSFB FIR, FMT 4, payload type 206 (RFC 5104). Twenty bytes, length 4.
+
+    The length field is 4 because the packet is five 32-bit words. The media
+    SSRC in the common feedback header is 0, and the FCI names the stream.
+    """
+    for value, label in ((sender_ssrc, "FIR sender SSRC"), (media_ssrc, "FIR media SSRC")):
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 0xFFFFFFFF:
+            raise ValueError("%s is not a 32-bit SSRC" % label)
+    if isinstance(seq_nr, bool) or not isinstance(seq_nr, int) or not 0 <= seq_nr <= 255:
+        raise ValueError("FIR sequence number is 8 bits")
+    packet = struct.pack(
+        ">BBHIIIBBH",
+        0x84,
+        206,
+        4,
+        sender_ssrc & 0xFFFFFFFF,
+        0,
+        media_ssrc & 0xFFFFFFFF,
+        seq_nr,
+        0,
+        0,
+    )
+    if len(packet) != 20:
+        raise ValueError("FIR must be 20 bytes")
+    return packet
+
+
+def rtcp_nack(sender_ssrc, media_ssrc, pid, blp):
+    """RTPFB Generic NACK, FMT 1, payload type 205 (RFC 4585). Sixteen bytes."""
+    for value, label in ((sender_ssrc, "NACK sender SSRC"), (media_ssrc, "NACK media SSRC")):
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 0xFFFFFFFF:
+            raise ValueError("%s is not a 32-bit SSRC" % label)
+    if isinstance(pid, bool) or not isinstance(pid, int) or not 0 <= pid <= 65535:
+        raise ValueError("NACK PID is 16 bits")
+    if isinstance(blp, bool) or not isinstance(blp, int) or not 0 <= blp <= 65535:
+        raise ValueError("NACK BLP is 16 bits")
+    packet = struct.pack(
+        ">BBHIIHH",
+        0x81,
+        205,
+        3,
+        sender_ssrc & 0xFFFFFFFF,
+        media_ssrc & 0xFFFFFFFF,
+        pid & 0xFFFF,
+        blp & 0xFFFF,
+    )
+    if len(packet) != 16:
+        raise ValueError("Generic NACK must be 16 bytes")
+    return packet
 
 
 def rtcp_pli(sender_ssrc, media_ssrc):

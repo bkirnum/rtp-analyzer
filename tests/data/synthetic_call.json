@@ -395,6 +395,36 @@
       "ports": {
         "audio": [18630, 18632]
       }
+    },
+    "rtcp_rtt": {
+      "path": "rtcp-rtt.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.101:18680|198.51.100.111:18682|0x0e110001"
+      },
+      "ports": {
+        "audio": [18680, 18682],
+        "rtcp": [18681, 18683]
+      }
+    },
+    "rtcp_feedback": {
+      "path": "rtcp-feedback.pcap",
+      "keys": {
+        "video": "udp|192.0.2.102:18690|198.51.100.112:18692|0x0e120001"
+      },
+      "ports": {
+        "video": [18690, 18692],
+        "rtcp": [18691, 18693]
+      }
+    },
+    "rtcp_rtt_skew": {
+      "path": "rtcp-rtt-skew.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.103:18700|198.51.100.113:18702|0x0e110003"
+      },
+      "ports": {
+        "audio": [18700, 18702],
+        "rtcp": [18701, 18703]
+      }
     }
   }
 }

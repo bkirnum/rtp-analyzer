@@ -71,6 +71,7 @@ add_library(rtp_analyzer STATIC
   VP9Obj.cpp
   process.cpp
   mitigation.cpp
+  rtcp.cpp
   pcap_file.cpp
 )
 
@@ -118,6 +119,7 @@ add_executable(stream_json
   audio_decode.cpp
   audio_utils.cpp
   mitigation.cpp
+  rtcp.cpp
 )
 
 add_executable(tone_generator_test

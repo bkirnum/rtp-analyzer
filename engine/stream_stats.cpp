@@ -5,6 +5,7 @@
 #include "detect.hpp"
 #include "capture_scan.hpp"
 #include "rtpmap.hpp"
+#include "rtcp.hpp"
 #include "Packet.h"
 #include "audio_utils.h"
 #include "g711_tables.hpp"
@@ -715,6 +716,28 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
     const auto found = by_key.find(stream.key);
     if (found != by_key.end()) stream.mitigation = found->second;
   }
+  std::vector<RtcpStreamRef> rtcp_streams;
+  rtcp_streams.reserve(result.streams.size());
+  for (const StreamSummary& stream : result.streams) {
+    RtcpStreamRef ref;
+    ref.key = stream.key;
+    ref.clock_rate = stream.clock_rate;
+    if (!rtcp_key_ssrc(stream.key, ref.ssrc)) ref.ssrc = 0;
+    rtcp_streams.push_back(ref);
+  }
+  std::string rtcp_error;
+  const std::vector<RtcpReport> rtcp_reports = analyze_rtcp(data, size, rtcp_streams, rtcp_error);
+  if (!rtcp_error.empty()) {
+    result.error = rtcp_error;
+    result.streams.clear();
+    return result;
+  }
+  std::map<std::string, RtcpReport> rtcp_by_key;
+  for (const RtcpReport& report : rtcp_reports) rtcp_by_key[report.key] = report;
+  for (StreamSummary& stream : result.streams) {
+    const auto found = rtcp_by_key.find(stream.key);
+    if (found != rtcp_by_key.end()) stream.rtcp = found->second;
+  }
   return result;
 }
 
@@ -758,6 +781,8 @@ std::string process_result_json(const MemoryProcessResult& result) {
     out << ",\"wav_base64\":" << json_escape(base64_encode(stream.wav));
     out << ",\"mitigation\":" << mitigation_report_json(stream.mitigation);
     out << ",\"mitigation_csv\":" << json_escape(stream.mitigation.csv);
+    out << ",\"rtcp\":" << rtcp_report_json(stream.rtcp);
+    out << ",\"rtcp_csv\":" << json_escape(stream.rtcp.csv);
     out << ",\"dtmf_events\":[";
     for (size_t event_index = 0; event_index < stream.dtmf_events.size(); ++event_index) {
       const DtmfEvent& event = stream.dtmf_events[event_index];

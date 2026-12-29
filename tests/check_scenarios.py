@@ -833,7 +833,7 @@ def iter_pli(blob):
         udp, payload = pcap_helpers.ipv4_udp_payload(frame)
         if payload is None:
             continue
-        if len(payload) < 12 or (payload[0] & 0xC0) != 0x80 or payload[1] != 206:
+        if len(payload) < 12 or (payload[0] & 0xC0) != 0x80 or payload[1] != 206 or (payload[0] & 0x1F) != 1:
             continue
         sender, media = struct.unpack_from(">II", payload, 4)
         found.append({
@@ -1697,6 +1697,9 @@ def check_scenario(gen, hygiene, tool, wasm_js, name, scenario_path):
         status = check_process_metrics(name, committed["process"], capture, tool)
         if status:
             return status
+        status = check_rtcp_outputs(name, capture, tool, wasm_js)
+        if status:
+            return status
         status = check_dtmf_audio(name, document, capture, tool)
         if status:
             return status
@@ -1740,6 +1743,10 @@ PROCESS_FIELDS = (
     "recovered", "recovered_rtx", "recovered_red", "recovered_fec", "recovered_lbrr",
     "rtx_received", "rtx", "red", "ulpfec", "flexfec", "flexfec_decoded",
     "opus_inband_fec", "width", "height",
+    "rtcp_packets", "rtcp_sender_reports", "rtcp_receiver_reports",
+    "rtcp_pli", "rtcp_fir", "rtcp_nack", "rtcp_rtt_count", "rtcp_have_rtt",
+    "rtcp_rtt_last_seconds", "rtcp_have_receiver_report", "rtcp_fraction_lost",
+    "rtcp_cumulative_lost", "rtcp_reported_jitter", "rtcp_reported_jitter_ms",
 )
 
 
@@ -2360,6 +2367,7 @@ def process_snapshot(stream_json, rtp_process, capture, keys):
     rows = []
     for stream in document.get("streams", []):
         mitigation = stream.get("mitigation") or {}
+        rtcp = stream.get("rtcp") or {}
         key = stream.get("key") or ""
         ssrc = key.rsplit("|", 1)[-1]
         # Width and height are video CSV columns. Audio process does not need
@@ -2396,6 +2404,20 @@ def process_snapshot(stream_json, rtp_process, capture, keys):
             "opus_inband_fec": mitigation.get("opus_inband_fec"),
             "width": width,
             "height": height,
+            "rtcp_packets": rtcp.get("packets"),
+            "rtcp_sender_reports": rtcp.get("sender_reports"),
+            "rtcp_receiver_reports": rtcp.get("receiver_reports"),
+            "rtcp_pli": rtcp.get("pli"),
+            "rtcp_fir": rtcp.get("fir"),
+            "rtcp_nack": rtcp.get("nack"),
+            "rtcp_rtt_count": rtcp.get("rtt_count"),
+            "rtcp_have_rtt": rtcp.get("have_rtt"),
+            "rtcp_rtt_last_seconds": rtcp.get("rtt_last_seconds"),
+            "rtcp_have_receiver_report": rtcp.get("have_receiver_report"),
+            "rtcp_fraction_lost": rtcp.get("fraction_lost"),
+            "rtcp_cumulative_lost": rtcp.get("cumulative_lost"),
+            "rtcp_reported_jitter": rtcp.get("reported_jitter"),
+            "rtcp_reported_jitter_ms": rtcp.get("reported_jitter_ms"),
         })
     rows.sort(key=lambda row: row["ssrc"])
     return rows
@@ -2434,7 +2456,7 @@ def process_both(tool, capture, keys, out):
     )
     if processed.returncode != 0:
         raise RuntimeError(processed.stderr or processed.stdout or "rtp_process failed")
-    csvs = sorted(path for path in (out / "csv").glob("*.csv") if path.name != "mitigation.csv")
+    csvs = sorted(path for path in (out / "csv").glob("*.csv") if path.name not in ("mitigation.csv", "rtcp.csv"))
     return document.get("streams") or [], csvs
 
 
@@ -2562,7 +2584,7 @@ def check_simulcast_csv(name, capture, tool, committed):
         )
         if processed.returncode != 0:
             return fail("%s rtp_process failed: %s" % (name, processed.stderr or processed.stdout))
-        csvs = [path for path in out.glob("*.csv") if path.name != "mitigation.csv"]
+        csvs = [path for path in out.glob("*.csv") if path.name not in ("mitigation.csv", "rtcp.csv")]
         if len(csvs) != len(keys):
             return fail("%s rtp_process CSV count: got %s want %s" % (name, len(csvs), len(keys)))
         for path in csvs:
@@ -2913,6 +2935,82 @@ def check_dtmf_regressions(capture, tool):
     return 0
 
 
+def check_rtcp_outputs(name, capture, tool, wasm_js):
+    """Native rtp_process, stream_json, and WASM agree on the RTCP report."""
+    stream_json = Path(tool).with_name("stream_json")
+    rtp_process = Path(tool).with_name("rtp_process")
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    keys = list(manifest["scenarios"][name]["keys"].values())
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        selection = root / "select.json"
+        selection.write_text(json.dumps({"streams": [{"key": key} for key in keys]}), encoding="utf-8")
+        native = subprocess.run(
+            [str(stream_json), str(capture), str(selection)],
+            check=False, capture_output=True, text=True,
+        )
+        if native.returncode != 0:
+            return fail("%s stream_json failed: %s" % (name, native.stderr or native.stdout))
+        document = json.loads(native.stdout)
+        if document.get("error"):
+            return fail("%s stream_json: %s" % (name, document["error"]))
+        out = root / "native"
+        processed = subprocess.run(
+            [str(rtp_process), "--select", str(selection), str(capture), "-o", str(out)],
+            check=False, capture_output=True, text=True,
+        )
+        if processed.returncode != 0:
+            return fail("%s rtp_process failed: %s" % (name, processed.stderr or processed.stdout))
+        report_path = out / "rtcp.json"
+        csv_path = out / "rtcp.csv"
+        if not report_path.is_file() or not csv_path.is_file():
+            return fail("%s rtp_process did not write rtcp.json and rtcp.csv" % name)
+        native_reports = json.loads(report_path.read_text(encoding="utf-8"))
+        by_key = {item["key"]: item["rtcp"] for item in native_reports}
+        for stream in document.get("streams", []):
+            report = stream.get("rtcp")
+            if not isinstance(report, dict):
+                return fail("%s stream_json is missing the RTCP report" % name)
+            if by_key.get(stream.get("key")) != report:
+                return fail("%s rtp_process RTCP JSON differs from stream_json" % name)
+            if stream.get("rtcp_csv") and not str(stream.get("rtcp_csv")).startswith("Stream Key,"):
+                return fail("%s RTCP CSV header is missing" % name)
+        csv_text = csv_path.read_text(encoding="utf-8")
+        if not csv_text.startswith("Stream Key, Time (s), Kind,"):
+            return fail("%s rtcp.csv header is wrong" % name)
+        if name in ("rtcp_rtt", "rtcp_rtt_skew"):
+            report = document["streams"][0]["rtcp"]
+            kinds = [marker["kind"] for marker in report.get("markers", [])]
+            if kinds != ["sr", "rr", "rtt"]:
+                return fail("%s RTCP markers: %s" % (name, kinds))
+            if not report.get("have_rtt") or report.get("rtt_count") != 1:
+                return fail("%s did not compute one RTT sample" % name)
+            if abs(float(report.get("rtt_last_seconds")) - 0.064375) > 0.000001:
+                return fail("%s RTT is %r, want 0.064375" % (name, report.get("rtt_last_seconds")))
+            if report.get("cumulative_lost") != 2 or report.get("reported_jitter") != 16:
+                return fail("%s receiver report fields are wrong" % name)
+        if name == "rtcp_feedback":
+            report = document["streams"][0]["rtcp"]
+            kinds = [marker["kind"] for marker in report.get("markers", [])]
+            if kinds != ["pli", "fir", "nack"]:
+                return fail("%s RTCP markers: %s" % (name, kinds))
+        if wasm_js:
+            wasm = subprocess.run(
+                ["node", str(ROOT / "tests" / "wasm_process.js"), str(wasm_js), str(capture), str(selection)],
+                check=False, capture_output=True, text=True,
+            )
+            if wasm.returncode != 0:
+                return fail("%s wasm process failed: %s" % (name, wasm.stderr or wasm.stdout))
+            wasm_doc = json.loads(wasm.stdout)
+            if wasm_doc.get("error"):
+                return fail("%s wasm process: %s" % (name, wasm_doc["error"]))
+            native_rtcp = [stream.get("rtcp") for stream in document.get("streams", [])]
+            wasm_rtcp = [stream.get("rtcp") for stream in wasm_doc.get("streams", [])]
+            if native_rtcp != wasm_rtcp:
+                return fail("%s WASM RTCP report differs from stream_json" % name)
+    return 0
+
+
 def check_process_metrics(name, expected, capture, tool):
     stream_json = Path(tool).with_name("stream_json")
     rtp_process = Path(tool).with_name("rtp_process")
@@ -2950,7 +3048,7 @@ def process_capture(rtp_process, pcap, pcap_name, stream_key):
             [str(rtp_process), "--select", str(selection), str(capture), "-o", str(out)],
             check=False, capture_output=True, text=True,
         )
-        csvs = [path for path in out.glob("*.csv") if path.name != "mitigation.csv"] if out.is_dir() else []
+        csvs = [path for path in out.glob("*.csv") if path.name not in ("mitigation.csv", "rtcp.csv")] if out.is_dir() else []
         text = "\n".join(path.read_text(encoding="utf-8") for path in csvs)
         return result.returncode, result.stderr or result.stdout, text
 
