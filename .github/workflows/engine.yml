@@ -38,6 +38,7 @@ jobs:
           python3 tests/check_telephone_event.py
           python3 tests/check_ssrc_helpers.py
           python3 tests/check_pages_sample.py
+          node tests/check_reopen_capture.js
           python3 tests/check_enforcement_gaps.py
           python3 tests/check_timing_constants.py
           python3 tests/check_nack_loop.py

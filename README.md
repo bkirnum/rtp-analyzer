@@ -66,6 +66,7 @@ python3 tests/check_chart_csv.py build/rtp_process
 python3 tests/check_clock_rate.py build/rtp_detect build/stream_json
 python3 tests/check_mitigation.py build/stream_json build/rtp_process
 node tests/check_charts.js
+node tests/check_reopen_capture.js
 ```
 
 `node tests/check_charts.js` uses synthetic rows only. The WebAssembly job in that workflow rebuilds `web/rtp_detect.js` and checks it against the native tools, including `tests/check_chart_wasm.py` and `tests/check_mitigation.py`.
