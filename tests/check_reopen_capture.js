@@ -103,10 +103,15 @@ async function main() {
   if (!chrome) fail("google-chrome or chromium is required to reopen a capture");
 
   run("python3", ["tests/data/make_synthetic_call.py"]);
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "tests/data/synthetic_call.json"), "utf8"));
+  const scenario = manifest.scenarios && manifest.scenarios.pcmu_clean;
+  if (!scenario || typeof scenario.path !== "string" || !scenario.path) {
+    fail("tests/data/synthetic_call.json is missing the pcmu_clean capture path");
+  }
   const generated = fs.mkdtempSync(path.join(os.tmpdir(), "reopen-capture-"));
   run("python3", ["tests/data/generate_scenario.py", "tests/data/scenarios/pcmu_clean.json", "--out", generated]);
-  const capture = path.join(generated, "pcmu-clean.pcap");
-  if (!fs.existsSync(capture)) fail("pcmu-clean.pcap was not generated");
+  const capture = path.join(generated, scenario.path);
+  if (!fs.existsSync(capture)) fail(scenario.path + " was not generated");
 
   const server = await startServer();
   const pagePort = server.address().port;
