@@ -115,28 +115,43 @@ async function main() {
 
   const server = await startServer();
   const pagePort = server.address().port;
-  const debugPort = 9300 + Math.floor(Math.random() * 500);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "reopen-chrome-"));
+  const portFile = path.join(profile, "DevToolsActivePort");
+  let chromeLog = "";
   const browser = spawn(chrome, [
     "--headless=new",
     "--disable-gpu",
     "--no-sandbox",
-    "--remote-debugging-port=" + debugPort,
+    "--remote-debugging-port=0",
     "--user-data-dir=" + profile,
     "about:blank",
-  ], {stdio: "ignore"});
+  ], {stdio: ["ignore", "ignore", "pipe"]});
+  browser.stderr.on("data", (chunk) => {
+    chromeLog += chunk.toString();
+    if (chromeLog.length > 4000) chromeLog = chromeLog.slice(-4000);
+  });
 
   let session;
   try {
-    for (let attempt = 0; attempt < 40; attempt++) {
-      try {
-        session = await connect(debugPort);
-        break;
-      } catch (error) {
-        await sleep(100);
+    let debugPort = 0;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (fs.existsSync(portFile)) {
+        const portText = fs.readFileSync(portFile, "utf8").split(/\r?\n/)[0];
+        debugPort = Number(portText);
+        if (debugPort > 0) {
+          try {
+            session = await connect(debugPort);
+            break;
+          } catch (error) {
+            session = null;
+          }
+        }
       }
+      await sleep(200);
     }
-    if (!session) fail("chrome did not open a debugging port");
+    if (!session) {
+      fail("chrome did not open a debugging port" + (chromeLog ? "\n" + chromeLog.trim() : ""));
+    }
 
     const created = await session.send("Target.createTarget", {url: "about:blank"});
     const attached = await session.send("Target.attachToTarget", {targetId: created.targetId, flatten: true});
