@@ -2978,13 +2978,15 @@ def check_rtcp_outputs(name, capture, tool, wasm_js):
         csv_text = csv_path.read_text(encoding="utf-8")
         if not csv_text.startswith("Stream Key, Time (s), Kind,"):
             return fail("%s rtcp.csv header is wrong" % name)
-        if name == "rtcp_rtt":
+        if name in ("rtcp_rtt", "rtcp_rtt_skew"):
             report = document["streams"][0]["rtcp"]
             kinds = [marker["kind"] for marker in report.get("markers", [])]
             if kinds != ["sr", "rr", "rtt"]:
                 return fail("%s RTCP markers: %s" % (name, kinds))
             if not report.get("have_rtt") or report.get("rtt_count") != 1:
                 return fail("%s did not compute one RTT sample" % name)
+            if abs(float(report.get("rtt_last_seconds")) - 0.064375) > 0.000001:
+                return fail("%s RTT is %r, want 0.064375" % (name, report.get("rtt_last_seconds")))
             if report.get("cumulative_lost") != 2 or report.get("reported_jitter") != 16:
                 return fail("%s receiver report fields are wrong" % name)
         if name == "rtcp_feedback":

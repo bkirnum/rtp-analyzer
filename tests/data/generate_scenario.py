@@ -489,12 +489,17 @@ def check_rtcp_rr(item, label):
     allowed = {
         "delay_us", "dlsr_us", "fraction_lost", "cumulative_lost", "jitter", "sender_ssrc",
     }
-    unknown = set(item) - allowed
+    unknown = set(item) - allowed - {"ntp_skew_us"}
     if unknown:
         die("%s has unknown fields: %s" % (label, ", ".join(sorted(unknown))))
     for name in allowed:
         if name not in item:
             die("%s is missing %s" % (label, name))
+    skew = 0
+    if "ntp_skew_us" in item:
+        skew = item["ntp_skew_us"]
+        if isinstance(skew, bool) or not isinstance(skew, int):
+            die("%s ntp_skew_us must be an integer" % label)
     delay = require_int(item["delay_us"], label + " delay_us", 1)
     dlsr = require_int(item["dlsr_us"], label + " dlsr_us", 0)
     if dlsr >= delay:
@@ -512,6 +517,7 @@ def check_rtcp_rr(item, label):
         "cumulative_lost": cumulative,
         "jitter": jitter,
         "sender_ssrc": sender,
+        "ntp_skew_us": skew,
     }
 
 
@@ -1827,7 +1833,8 @@ def build(scenario, entry, seed):
         elapsed = sr_ts - epoch - lead
         slots = elapsed // stream["ptime_us"]
         rtp_timestamp = (slots * stream["timestamp_step"]) & 0xFFFFFFFF
-        ntp_sec, ntp_frac = ntp_pair(sr_ts)
+        skew = stream["rtcp_rr"]["ntp_skew_us"] if stream["rtcp_rr"] else 0
+        ntp_sec, ntp_frac = ntp_pair(sr_ts + skew)
         report = packets.rtcp_sender_report(
             endpoint["ssrc"],
             ntp_sec,

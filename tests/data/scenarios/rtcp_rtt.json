@@ -1,6 +1,6 @@
 {
   "name": "rtcp_rtt",
-  "description": "PCMU with one RTCP sender report and one receiver report that echoes it. The receiver report arrives 80 ms after the sender report and carries a 15.625 ms DLSR. RFC 3550 measures that interval in 1/65536 second units, so the reported round-trip time is 0.064377 s. The report block also carries fraction lost 32/256, cumulative lost 2, and jitter 16 at the 8 kHz clock. Addresses come from the scenario entry in the synthetic call manifest.",
+  "description": "PCMU with one RTCP sender report and one receiver report that echoes it. The receiver report arrives 80 ms after the sender report and carries a 15.625 ms DLSR, so the capture-time round-trip time is 0.064375 s. The report block also carries fraction lost 32/256, cumulative lost 2, and jitter 16 at the 8 kHz clock. Addresses come from the scenario entry in the synthetic call manifest.",
   "seed": 31,
   "epoch_us": 1700000000000000,
   "sdp": true,

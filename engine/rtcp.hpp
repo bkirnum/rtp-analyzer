@@ -8,10 +8,11 @@
 //
 // Sender reports, receiver reports, and the common feedback packets (PLI,
 // FIR, and Generic NACK) are correlated to a stream by the media SSRC in
-// the stream key. Round-trip time follows RFC 3550 section 6.4.1: the
-// receiver report's arrival time, minus the last sender report timestamp
-// echoed in LSR, minus DLSR. Arrival time is the capture timestamp written
-// as the middle 32 bits of an NTP timestamp. A report with LSR 0 does not
+// the stream key. Round-trip time uses the capture clock on both ends.
+// The report block is paired with the sender report whose NTP middle 32
+// bits equal the block's LSR. RTT is the receiver report capture time,
+// minus that sender report capture time, minus DLSR. A block with LSR 0,
+// no matching sender report in the capture, or a negative result does not
 // produce an RTT sample.
 //
 // Receiver-reported fraction lost, cumulative lost, and jitter come from

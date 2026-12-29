@@ -16,8 +16,6 @@
 
 namespace {
 
-constexpr uint32_t kNtpUnixOffset = 2208988800u;
-
 uint16_t read_be16(const uint8_t* data) {
   return static_cast<uint16_t>((static_cast<uint16_t>(data[0]) << 8) | data[1]);
 }
@@ -99,19 +97,6 @@ uint32_t ntp_middle(uint32_t seconds, uint32_t fraction) {
   return (seconds << 16) | (fraction >> 16);
 }
 
-uint32_t capture_ntp_middle(double capture_seconds) {
-  const long long micros = std::llround(capture_seconds * 1000000.0);
-  long long sec = micros / 1000000;
-  long long usec = micros % 1000000;
-  if (usec < 0) {
-    usec += 1000000;
-    sec -= 1;
-  }
-  const uint32_t ntp_sec = static_cast<uint32_t>(sec + static_cast<long long>(kNtpUnixOffset));
-  const uint32_t ntp_frac = static_cast<uint32_t>((static_cast<uint64_t>(usec) << 32) / 1000000ull);
-  return ntp_middle(ntp_sec, ntp_frac);
-}
-
 int signed_24(uint32_t value) {
   value &= 0x00ffffffu;
   if (value & 0x00800000u) return static_cast<int>(value) - 0x01000000;
@@ -151,6 +136,7 @@ struct ParsedRtcp {
   unsigned nack_pid = 0;
   unsigned nack_blp = 0;
   bool have_nack_fci = false;
+  uint32_t ntp_lsr = 0;
 };
 
 void parse_compound(const uint8_t* payload, size_t size, double capture_time, std::vector<ParsedRtcp>& out) {
@@ -185,6 +171,9 @@ void parse_compound(const uint8_t* payload, size_t size, double capture_time, st
       if (body_bytes < header) return;
       item.sender_ssrc = read_be32(body + 4);
       item.have_sender = true;
+      if (packet_type == 200) {
+        item.ntp_lsr = ntp_middle(read_be32(body + 8), read_be32(body + 12));
+      }
       size_t block_at = header;
       for (unsigned i = 0; i < rc; ++i) {
         ReportBlock block;
@@ -330,6 +319,12 @@ std::vector<RtcpReport> analyze_rtcp(const uint8_t* data, size_t size,
     return {};
   }
 
+  struct SeenSenderReport {
+    uint32_t lsr = 0;
+    double capture_time = 0;
+  };
+  std::map<uint32_t, std::vector<SeenSenderReport>> sender_reports;
+
   for (const ParsedRtcp& item : packets) {
     const double time_seconds = item.capture_time - start_time;
     auto touch = [&](uint32_t ssrc) -> RtcpReport* {
@@ -339,6 +334,7 @@ std::vector<RtcpReport> analyze_rtcp(const uint8_t* data, size_t size,
     };
 
     if (item.packet_type == 200 && item.have_sender) {
+      sender_reports[item.sender_ssrc].push_back(SeenSenderReport{item.ntp_lsr, item.capture_time});
       if (RtcpReport* report = touch(item.sender_ssrc)) {
         report->packets++;
         report->sender_reports++;
@@ -363,20 +359,30 @@ std::vector<RtcpReport> analyze_rtcp(const uint8_t* data, size_t size,
       const int clock = streams[by_ssrc[block.source_ssrc]].clock_rate;
       apply_block(*report, block, time_seconds, clock);
       if (block.lsr != 0) {
-        const uint32_t arrival = capture_ntp_middle(item.capture_time);
-        const uint32_t rtt_units = arrival - block.lsr - block.dlsr;
-        const double rtt = static_cast<double>(rtt_units) / 65536.0;
-        note_rtt(*report, rtt);
-        report->markers.back().have_rtt = true;
-        report->markers.back().rtt_seconds = rtt;
-        RtcpMarker point;
-        point.time_seconds = time_seconds;
-        point.kind = "rtt";
-        point.media_ssrc = hex_ssrc(block.source_ssrc);
-        point.have_rtt = true;
-        point.rtt_seconds = rtt;
-        point.detail = "round-trip time";
-        append_marker(*report, point);
+        const SeenSenderReport* matched = nullptr;
+        const auto found = sender_reports.find(block.source_ssrc);
+        if (found != sender_reports.end()) {
+          for (const SeenSenderReport& sender : found->second) {
+            if (sender.lsr == block.lsr && sender.capture_time <= item.capture_time) matched = &sender;
+          }
+        }
+        if (matched) {
+          const double dlsr_seconds = static_cast<double>(block.dlsr) / 65536.0;
+          const double rtt = (item.capture_time - matched->capture_time) - dlsr_seconds;
+          if (rtt >= 0) {
+            note_rtt(*report, rtt);
+            report->markers.back().have_rtt = true;
+            report->markers.back().rtt_seconds = rtt;
+            RtcpMarker point;
+            point.time_seconds = time_seconds;
+            point.kind = "rtt";
+            point.media_ssrc = hex_ssrc(block.source_ssrc);
+            point.have_rtt = true;
+            point.rtt_seconds = rtt;
+            point.detail = "round-trip time";
+            append_marker(*report, point);
+          }
+        }
       }
     }
 

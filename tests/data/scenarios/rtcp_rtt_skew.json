@@ -1,0 +1,32 @@
+{
+  "name": "rtcp_rtt_skew",
+  "description": "The same PCMU sender report and receiver report as rtcp_rtt, except the sender report NTP clock is 2 seconds ahead of the capture clock. The receiver report still echoes that NTP value in LSR. Round-trip time is measured from the capture times, so it stays 0.064375 s. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 33,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "audio",
+      "media": "audio",
+      "codec": "PCMU",
+      "clock_rate": 8000,
+      "payload_type": 0,
+      "packets": 8,
+      "ptime_us": 20000,
+      "timestamp_step": 160,
+      "payload_bytes": 160,
+      "payload": "opaque",
+      "seq_start": 1000,
+      "rtcp_sr": true,
+      "rtcp_rr": {
+        "delay_us": 80000,
+        "dlsr_us": 15625,
+        "fraction_lost": 32,
+        "cumulative_lost": 2,
+        "jitter": 16,
+        "sender_ssrc": 235208706,
+        "ntp_skew_us": 2000000
+      }
+    }
+  ]
+}

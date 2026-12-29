@@ -499,13 +499,13 @@ The browser process JSON puts the same object on `rtcp` and the same table on `r
 
 A report is correlated to a stream when its media SSRC is the SSRC in that stream's key. Sender reports match the sender SSRC. Receiver-report blocks match the source SSRC in the block. PLI and Generic NACK match the media SSRC. FIR matches the SSRC in each feedback control entry. An empty receiver report has no source SSRC, so it is not attached to a stream.
 
-Round-trip time follows RFC 3550. The arrival time of the receiver report is written as the middle 32 bits of an NTP timestamp taken from the capture clock. RTT is that value, minus LSR, minus DLSR, divided by 65536. A block with LSR 0 does not produce an RTT sample. The capture clock and the sender's NTP clock have to be the same clock for that number to be a real round trip. Receiver-reported fraction lost is the last block's fraction divided by 256. Cumulative lost is the 24-bit signed count from that block. Reported jitter stays in RTP timestamp units, and the millisecond value divides by the stream clock rate.
+Round-trip time uses the capture clock on both ends. The report block is paired with the sender report from that SSRC whose NTP middle 32 bits equal the block's LSR. RTT is the receiver report capture time, minus that sender report capture time, minus DLSR converted from 1/65536 second units. A block with LSR 0, no matching sender report in the capture, or a negative result does not produce an RTT sample. The sender's NTP clock does not have to match the capture clock. Receiver-reported fraction lost is the last block's fraction divided by 256. Cumulative lost is the 24-bit signed count from that block. Reported jitter stays in RTP timestamp units, and the millisecond value divides by the stream clock rate.
 
 | Field | Meaning |
 | --- | --- |
 | packets | RTCP packets correlated to this stream. |
 | sender_reports, receiver_reports | SR packets from this SSRC, and RR packets with a block for this SSRC. |
 | pli, fir, nack | PLI, FIR, and Generic NACK packets for this SSRC. |
-| have_rtt, rtt_count, rtt_last_seconds, rtt_min_seconds, rtt_max_seconds | RTT samples from report blocks with a nonzero LSR. |
+| have_rtt, rtt_count, rtt_last_seconds, rtt_min_seconds, rtt_max_seconds | RTT samples from report blocks whose LSR matches a sender report in the capture and whose capture-time result is not negative. |
 | have_receiver_report, fraction_lost, cumulative_lost, reported_jitter, reported_jitter_ms | The last report block for this SSRC. |
 | markers | Timeline rows: `sr`, `rr`, `rtt`, `pli`, `fir`, and `nack`. `time_seconds` is seconds since the first packet of the capture. |
