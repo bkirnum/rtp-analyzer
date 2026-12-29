@@ -825,10 +825,6 @@ def check_stream(stream, index, sdp):
             die("%s video loss is drop_frames, not packet indexes" % label)
         if "pli" in stream:
             pli = check_pli(stream["pli"], label + " pli", len(frames))
-        if "fir" in stream:
-            fir = check_feedback(stream["fir"], label + " fir", len(frames), ("seq_nr",))
-        if "nack" in stream:
-            nack = check_feedback(stream["nack"], label + " nack", len(frames), ("pid", "blp"))
             if pli["after_frame"] not in drop_frames:
                 die("%s PLI follows a dropped picture" % label)
             if pli["delay_us"] >= frame_us:
@@ -839,6 +835,10 @@ def check_stream(stream, index, sdp):
                     later = True
             if not later:
                 die("%s PLI must be followed by a key frame" % label)
+        if "fir" in stream:
+            fir = check_feedback(stream["fir"], label + " fir", len(frames), ("seq_nr",))
+        if "nack" in stream:
+            nack = check_feedback(stream["nack"], label + " nack", len(frames), ("pid", "blp"))
         if any(len(picture) > 1 and any(layer["gap_us"] not in (None, 0) for layer in picture) for picture in frames):
             die("%s packet gap inside an SVC picture would interleave the layers" % label)
     elif segmented:
