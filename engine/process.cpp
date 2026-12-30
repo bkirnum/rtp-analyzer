@@ -2,8 +2,10 @@
 
 #include "detect.hpp"
 #include "capture_scan.hpp"
+#include "emodel.hpp"
 #include "mitigation.hpp"
 #include "rtcp.hpp"
+#include "stream_stats.hpp"
 #include "rtpmap.hpp"
 #include "Options.h"
 #include "Packet.h"
@@ -13,6 +15,8 @@
 #include <fstream>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <map>
@@ -266,6 +270,8 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
   }
   pcap_close(pcap);
 
+  std::vector<MitigationReport> mitigation_reports;
+  std::vector<RtcpReport> rtcp_reports;
   {
     std::ifstream input(request.capture_path, std::ios::binary);
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), {});
@@ -275,12 +281,13 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
     MitigationOptions mitigation_options;
     mitigation_options.playout_window_s = request.playout_window_s;
     std::string mitigation_error;
-    const std::vector<MitigationReport> reports =
+    mitigation_reports =
         analyze_mitigation(bytes.data(), bytes.size(), keys, mitigation_options, mitigation_error);
     if (!mitigation_error.empty()) {
       result.error = mitigation_error;
       return result;
     }
+    const std::vector<MitigationReport>& reports = mitigation_reports;
     const std::filesystem::path json_path = output_path / "mitigation.json";
     const std::filesystem::path csv_path = output_path / "mitigation.csv";
     std::ofstream json_out(json_path);
@@ -312,11 +319,12 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
       rtcp_streams.push_back(ref);
     }
     std::string rtcp_error;
-    const std::vector<RtcpReport> reports = analyze_rtcp(bytes.data(), bytes.size(), rtcp_streams, rtcp_error);
+    rtcp_reports = analyze_rtcp(bytes.data(), bytes.size(), rtcp_streams, rtcp_error);
     if (!rtcp_error.empty()) {
       result.error = rtcp_error;
       return result;
     }
+    const std::vector<RtcpReport>& reports = rtcp_reports;
     const std::filesystem::path json_path = output_path / "rtcp.json";
     const std::filesystem::path csv_path = output_path / "rtcp.csv";
     std::ofstream json_out(json_path);
@@ -327,6 +335,34 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
     }
     json_out << rtcp_reports_json(reports);
     csv_out << rtcp_reports_csv(reports);
+  }
+
+  {
+    // Score from the same in-memory stats stream_json and WASM use. Reading a
+    // CSV back would pick the wrong file when two streams share an SSRC, and
+    // the CSV jitter is rounded.
+    std::ifstream input(request.capture_path, std::ios::binary);
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), {});
+    const MemoryProcessResult scored =
+        process_selected_streams_buffer(bytes.data(), bytes.size(), request.streams);
+    if (!scored.error.empty()) {
+      result.error = scored.error;
+      return result;
+    }
+    std::vector<std::pair<std::string, QualityReport>> quality_reports;
+    for (const StreamSummary& stream : scored.streams) {
+      quality_reports.push_back({stream.key, stream.quality});
+    }
+    const std::filesystem::path json_path = output_path / "quality.json";
+    const std::filesystem::path csv_path = output_path / "quality.csv";
+    std::ofstream json_out(json_path);
+    std::ofstream csv_out(csv_path);
+    if (!json_out || !csv_out) {
+      result.error = "cannot write quality report";
+      return result;
+    }
+    json_out << quality_reports_json(quality_reports);
+    csv_out << quality_reports_csv(quality_reports);
   }
 
   for (const StreamSelection& selection : request.streams) {

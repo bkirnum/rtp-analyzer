@@ -1,5 +1,6 @@
 #pragma once
 
+#include "emodel.hpp"
 #include "mitigation.hpp"
 #include "process.hpp"
 #include "rtcp.hpp"
@@ -57,6 +58,7 @@ struct StreamSummary {
   int wav_channels = 0;
   MitigationReport mitigation;
   RtcpReport rtcp;
+  QualityReport quality;
   std::vector<DtmfEvent> dtmf_events;
 };
 

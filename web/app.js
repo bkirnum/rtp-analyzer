@@ -222,6 +222,17 @@ function renderResults(documentResult) {
     addStat(list, "Drift", formatNumber(stream.drift_seconds, 6) + " s");
     addStat(list, "Average bitrate", formatNumber(stream.average_bitrate_kbps, 2) + " kbps");
     addStat(list, "Payload", String(stream.payload_bytes) + " bytes");
+    const quality = stream.quality;
+    if (quality && quality.available) {
+      addStat(list, "R-factor", formatNumber(quality.r_factor, 2));
+      addStat(list, "Estimated MOS", formatNumber(quality.mos, 2));
+      addStat(list, "RTT used", formatNumber(quality.rtt_seconds, 6) + " s (" + quality.rtt_source + ")");
+      addStat(list, "Loss used", formatNumber(quality.ppl_percent, 2) + "% (" + quality.loss_source + ")");
+      addStat(list, "Jitter used", formatNumber(quality.jitter_ms, 3) + " ms (" + quality.jitter_source + ")");
+      if (!quality.within_model) addStat(list, "E-model range", "outside the published loss or burst range");
+    } else if (quality) {
+      addStat(list, "Estimated MOS", "unavailable: " + (quality.reason || "not scored"));
+    }
     const rtcp = stream.rtcp;
     if (rtcp) {
       addStat(list, "RTCP packets", String(rtcp.packets || 0));

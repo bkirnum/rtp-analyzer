@@ -1,0 +1,39 @@
+{
+  "name": "pcmu_shared_ssrc",
+  "description": "A PCMU stream and a PCMA stream that share SSRC 0x01020304 on different ports. The PCMU stream is evenly paced. The PCMA stream's arrival times jitter, so its quality score uses a different jitter from the PCMU stream. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 43,
+  "epoch_us": 1700000000000000,
+  "sdp": false,
+  "streams": [
+    {
+      "key": "clean",
+      "media": "audio",
+      "codec": "PCMU",
+      "clock_rate": 8000,
+      "payload_type": 0,
+      "packets": 16,
+      "ptime_us": 20000,
+      "timestamp_step": 160,
+      "payload_bytes": 160,
+      "seq_start": 1000
+    },
+    {
+      "key": "jitter",
+      "media": "audio",
+      "codec": "PCMA",
+      "clock_rate": 8000,
+      "payload_type": 8,
+      "packets": 16,
+      "ptime_us": 20000,
+      "timestamp_step": 160,
+      "payload_bytes": 160,
+      "seq_start": 2000,
+      "impairment": {
+        "jitter": {
+          "seed": 3,
+          "spread_us": 8000
+        }
+      }
+    }
+  ]
+}

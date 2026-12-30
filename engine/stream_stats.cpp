@@ -5,6 +5,7 @@
 #include "detect.hpp"
 #include "capture_scan.hpp"
 #include "rtpmap.hpp"
+#include "emodel.hpp"
 #include "rtcp.hpp"
 #include "Packet.h"
 #include "audio_utils.h"
@@ -738,6 +739,16 @@ MemoryProcessResult process_selected_streams_buffer(const uint8_t* data, size_t 
     const auto found = rtcp_by_key.find(stream.key);
     if (found != rtcp_by_key.end()) stream.rtcp = found->second;
   }
+  for (StreamSummary& stream : result.streams) {
+    QualityInput input;
+    input.codec = stream.codec;
+    input.media_kind = stream.media_kind;
+    input.packets = stream.packets;
+    input.network_jitter_ms = stream.network_jitter_ms;
+    input.mitigation = stream.mitigation;
+    input.rtcp = stream.rtcp;
+    stream.quality = score_quality(input);
+  }
   return result;
 }
 
@@ -783,6 +794,7 @@ std::string process_result_json(const MemoryProcessResult& result) {
     out << ",\"mitigation_csv\":" << json_escape(stream.mitigation.csv);
     out << ",\"rtcp\":" << rtcp_report_json(stream.rtcp);
     out << ",\"rtcp_csv\":" << json_escape(stream.rtcp.csv);
+    out << ",\"quality\":" << quality_report_json(stream.quality);
     out << ",\"dtmf_events\":[";
     for (size_t event_index = 0; event_index < stream.dtmf_events.size(); ++event_index) {
       const DtmfEvent& event = stream.dtmf_events[event_index];
