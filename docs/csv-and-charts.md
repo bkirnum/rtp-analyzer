@@ -236,6 +236,7 @@ The browser process result is one object with `error` and `streams`. `rtp_proces
 | dtmf_events | Detected DTMF digits on this stream. Each entry has `event` (0–15), `digit` (`0`–`9`, `*`, `#`, `A`–`D`), `volume` (0–63), `duration` in RTP timestamp units, and `end` when an end-of-event packet arrived. Repeated end packets update the same entry and do not start another digit. The browser lists these on the stream summary. Empty when the stream carried no telephone-event. |
 | rtcp | RTCP summary and timeline for this stream. See [RTCP](#rtcp). |
 | rtcp_csv | The RTCP timeline for this stream, including its header. The browser offers it as a separate download. |
+| quality | E-model R-factor and estimated MOS for this stream. See [Quality](#quality). |
 
 ## Loss mitigation
 
@@ -509,3 +510,51 @@ Round-trip time uses the capture clock on both ends. The report block is paired 
 | have_rtt, rtt_count, rtt_last_seconds, rtt_min_seconds, rtt_max_seconds | RTT samples from report blocks whose LSR matches a sender report in the capture and whose capture-time result is not negative. |
 | have_receiver_report, fraction_lost, cumulative_lost, reported_jitter, reported_jitter_ms | The last report block for this SSRC. |
 | markers | Timeline rows: `sr`, `rr`, `rtt`, `pli`, `fir`, and `nack`. `time_seconds` is seconds since the first packet of the capture. |
+
+## Quality
+
+Each processed stream gets an estimated transmission rating from the ITU-T G.107 (06/2015) E-model. `rtp_process` writes `quality.json` and `quality.csv`. The browser process JSON puts the same object on `quality`, and the stream summary shows the R-factor, the estimated MOS, and whether the RTT was measured or assumed.
+
+The score is for audio only. Video streams, and audio codecs with no published narrowband planning values, set `available` to false and give a `reason`. The score is an estimate from the capture. It is not a listening-test MOS.
+
+G.107 equation 7-1 is `R = Ro - Is - Id - Ie-eff + A`. Loudness, noise, echo, and the advantage factor stay at the G.107 default values. With those defaults and no delay or codec impairment, G.107 gives `R = 93.2`. This implementation therefore uses:
+
+`R = 93.2 - Idd - Ie-eff`
+
+`Idd` is the G.107 absolute-delay impairment, equations 7-27 and 7-28, with the default delay-sensitivity class `sT = 1` and `mT = 100` ms. `Idd` is 0 when the one-way delay is at most 100 ms.
+
+`Ie-eff` is G.107 equation 7-29:
+
+`Ie-eff = Ie + (95 - Ie) * Ppl / (Ppl / BurstR + Bpl)`
+
+`Ppl` is the residual packet-loss percentage after mitigation: `100 * residual_lost / (packets + residual_lost)`. That is loss still missing after RTX, RED, FEC, and LBRR. If the stream has no media packets to count and an RTCP receiver report is present, `Ppl` uses that report's fraction lost and `loss_source` is `rtcp`. Otherwise `loss_source` is `residual`.
+
+`BurstR` is 1 when there is no residual loss. Otherwise it is the mean residual burst length divided by the mean burst length expected for random loss, `1 / (1 - Ppl/100)`, and not less than 1. A burst is one sequence gap whose residual count is above zero.
+
+Estimated MOS uses G.107 Annex B: `1` below `R = 0`, `4.5` above `R = 100`, and otherwise `1 + 0.035*R + R*(R-60)*(100-R)*7e-6`.
+
+One-way delay, in milliseconds, is half the RTT, plus twice the measured network jitter, plus packetization delay. The doubled jitter is an estimated jitter-buffer delay, not a measured buffer. Packetization delay is assumed to be 20 ms. When RTCP produced an RTT sample, `rtt_source` is `measured` and that last RTT is used. Otherwise `rtt_source` is `assumed` and the RTT is 0 s, the G.107 default absolute delay. The capture jitter is used when the stream has packets. RTCP reported jitter is used only when the capture jitter is missing.
+
+Codec values are ITU-T G.113 (09/2024) provisional planning values:
+
+| Codec | Ie | Bpl | Source |
+| --- | --- | --- | --- |
+| PCMU, PCMA | 0 | 4.3 | Table I.4, G.711, 10 ms, no packet-loss concealment. The G.711 path here does not conceal loss. Table I.4 does not list a 20 ms no-concealment row. |
+| G729 | 11 | 19.0 | Table I.4, G.729 Annex A with Annex B. The capture does not say whether VAD was used. |
+| G723 | 15 | 16.1 | Table I.4, G.723.1 with Annex A. |
+| GSM | 20 | none | Table I.1, GSM 06.10. A stream with loss is left unscored because Table I.4 has no Bpl for it. |
+
+Opus, G.722, AMR, iLBC, Speex, and other codecs without a narrowband Table I.4 pair are left unscored. G.722 is wideband and is outside this narrowband model.
+
+`within_model` is false when loss is above the G.107 permitted 20 percent, or when `BurstR` is above 2 and loss is at least 2 percent. Those notes are included on the report. G.113 recommends the burst-ratio term only when `Bpl` is at least 16, so a bursty G.711 score carries that note as well.
+
+| Field | Meaning |
+| --- | --- |
+| available, reason | Whether a score was computed, and why not. |
+| r_factor, mos | The transmission rating and the estimated MOS. |
+| ie, bpl, ie_eff, idd | The codec impairment, robustness, effective impairment, and delay impairment used. |
+| ppl_percent, burst_r, loss_source | Loss percentage, burst ratio, and whether loss came from residual capture loss or an RTCP fraction. |
+| jitter_ms, jitter_source | Jitter used, and whether it came from the capture or an RTCP report. |
+| rtt_seconds, rtt_source | RTT used. `measured` or `assumed`. |
+| one_way_delay_ms, jitter_buffer_ms, packetization_ms, packetization_source | The delay terms that feed `Idd`. |
+| within_model, notes | Whether the inputs sit inside the published range, and the assumptions that were applied. |

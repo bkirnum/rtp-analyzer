@@ -72,6 +72,7 @@ add_library(rtp_analyzer STATIC
   process.cpp
   mitigation.cpp
   rtcp.cpp
+  emodel.cpp
   pcap_file.cpp
 )
 
@@ -120,6 +121,7 @@ add_executable(stream_json
   audio_utils.cpp
   mitigation.cpp
   rtcp.cpp
+  emodel.cpp
 )
 
 add_executable(tone_generator_test

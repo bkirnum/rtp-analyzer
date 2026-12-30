@@ -2,6 +2,7 @@
 
 #include "detect.hpp"
 #include "capture_scan.hpp"
+#include "emodel.hpp"
 #include "mitigation.hpp"
 #include "rtcp.hpp"
 #include "rtpmap.hpp"
@@ -13,6 +14,8 @@
 #include <fstream>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <map>
@@ -266,6 +269,8 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
   }
   pcap_close(pcap);
 
+  std::vector<MitigationReport> mitigation_reports;
+  std::vector<RtcpReport> rtcp_reports;
   {
     std::ifstream input(request.capture_path, std::ios::binary);
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), {});
@@ -275,12 +280,13 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
     MitigationOptions mitigation_options;
     mitigation_options.playout_window_s = request.playout_window_s;
     std::string mitigation_error;
-    const std::vector<MitigationReport> reports =
+    mitigation_reports =
         analyze_mitigation(bytes.data(), bytes.size(), keys, mitigation_options, mitigation_error);
     if (!mitigation_error.empty()) {
       result.error = mitigation_error;
       return result;
     }
+    const std::vector<MitigationReport>& reports = mitigation_reports;
     const std::filesystem::path json_path = output_path / "mitigation.json";
     const std::filesystem::path csv_path = output_path / "mitigation.csv";
     std::ofstream json_out(json_path);
@@ -312,11 +318,12 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
       rtcp_streams.push_back(ref);
     }
     std::string rtcp_error;
-    const std::vector<RtcpReport> reports = analyze_rtcp(bytes.data(), bytes.size(), rtcp_streams, rtcp_error);
+    rtcp_reports = analyze_rtcp(bytes.data(), bytes.size(), rtcp_streams, rtcp_error);
     if (!rtcp_error.empty()) {
       result.error = rtcp_error;
       return result;
     }
+    const std::vector<RtcpReport>& reports = rtcp_reports;
     const std::filesystem::path json_path = output_path / "rtcp.json";
     const std::filesystem::path csv_path = output_path / "rtcp.csv";
     std::ofstream json_out(json_path);
@@ -327,6 +334,70 @@ ProcessResult process_selected_streams(const ProcessRequest& request) {
     }
     json_out << rtcp_reports_json(reports);
     csv_out << rtcp_reports_csv(reports);
+  }
+
+  {
+    std::map<std::string, MitigationReport> mitigation_by_key;
+    for (const MitigationReport& report : mitigation_reports) mitigation_by_key[report.key] = report;
+    std::map<std::string, RtcpReport> rtcp_by_key;
+    for (const RtcpReport& report : rtcp_reports) rtcp_by_key[report.key] = report;
+    std::vector<std::pair<std::string, QualityReport>> quality_reports;
+    for (const StreamSelection& selection : request.streams) {
+      QualityInput input;
+      const auto item = resolved.find(selection.key);
+      if (item != resolved.end()) {
+        input.codec = item->second.codec;
+        std::string kind;
+        lookup_process_codec(item->second.codec, input.codec, kind);
+        input.media_kind = kind;
+      }
+      const auto mitigation = mitigation_by_key.find(selection.key);
+      if (mitigation != mitigation_by_key.end()) {
+        input.mitigation = mitigation->second;
+        input.packets = mitigation->second.media_packets;
+      }
+      const auto rtcp = rtcp_by_key.find(selection.key);
+      if (rtcp != rtcp_by_key.end()) input.rtcp = rtcp->second;
+      uint32_t ssrc = 0;
+      rtcp_key_ssrc(selection.key, ssrc);
+      char ssrc_text[11];
+      std::snprintf(ssrc_text, sizeof(ssrc_text), "0x%08x", ssrc);
+      for (const auto& entry : std::filesystem::directory_iterator(output_path)) {
+        if (entry.path().extension() != ".csv") continue;
+        const std::string name = entry.path().filename().string();
+        if (name == "mitigation.csv" || name == "rtcp.csv" || name == "quality.csv") continue;
+        std::ifstream csv(entry.path());
+        std::string header;
+        std::string line;
+        if (!std::getline(csv, header)) continue;
+        std::string last;
+        while (std::getline(csv, line)) {
+          if (!line.empty()) last = line;
+        }
+        if (last.find(ssrc_text) == std::string::npos) continue;
+        std::vector<std::string> cells;
+        std::string cell;
+        std::istringstream row(last);
+        while (std::getline(row, cell, ',')) cells.push_back(cell);
+        // Network Jitter (s) is the column after Network Delay.
+        if (cells.size() > 16) {
+          input.network_jitter_ms = std::atof(cells[16].c_str()) * 1000.0;
+        }
+        if (!cells.empty()) input.packets = static_cast<uint64_t>(std::strtoull(cells[0].c_str(), nullptr, 10));
+        break;
+      }
+      quality_reports.push_back({selection.key, score_quality(input)});
+    }
+    const std::filesystem::path json_path = output_path / "quality.json";
+    const std::filesystem::path csv_path = output_path / "quality.csv";
+    std::ofstream json_out(json_path);
+    std::ofstream csv_out(csv_path);
+    if (!json_out || !csv_out) {
+      result.error = "cannot write quality report";
+      return result;
+    }
+    json_out << quality_reports_json(quality_reports);
+    csv_out << quality_reports_csv(quality_reports);
   }
 
   for (const StreamSelection& selection : request.streams) {

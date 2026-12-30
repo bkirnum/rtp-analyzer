@@ -425,6 +425,24 @@
         "audio": [18700, 18702],
         "rtcp": [18701, 18703]
       }
+    },
+    "pcmu_random_loss": {
+      "path": "pcmu-random-loss.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.104:18710|198.51.100.114:18712|0x0e110011"
+      },
+      "ports": {
+        "audio": [18710, 18712]
+      }
+    },
+    "pcmu_burst_loss": {
+      "path": "pcmu-burst-loss.pcap",
+      "keys": {
+        "audio": "udp|192.0.2.105:18720|198.51.100.115:18722|0x0e110012"
+      },
+      "ports": {
+        "audio": [18720, 18722]
+      }
     }
   }
 }
