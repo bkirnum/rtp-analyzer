@@ -91,8 +91,9 @@ bool codec_plan(const std::string& codec, CodecPlan& plan, std::string& reason) 
     plan.have_bpl = true;
     return true;
   }
-  if (name == "GSM") {
+  if (name == "GSM" || name == "GSM-FR") {
     // ITU-T G.113 (09/2024) Table I.1, GSM 06.10 full rate. Table I.4 has no Bpl.
+    // selection.cpp accepts both GSM/8000 and GSM-FR/8000 for this codec.
     plan.ie = 20;
     plan.have_bpl = false;
     return true;

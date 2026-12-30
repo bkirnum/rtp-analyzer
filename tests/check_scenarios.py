@@ -3024,6 +3024,51 @@ def check_rtcp_outputs(name, capture, tool, wasm_js):
     return 0
 
 
+def check_gsm_quality_names(capture, key, stream_json, rtp_process, wasm_js):
+    """GSM/8000 and GSM-FR/8000 both score with the GSM planning value."""
+    for codec in ("GSM/8000", "GSM-FR/8000"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            selection = root / "select.json"
+            selection.write_text(json.dumps({"streams": [{"key": key, "codec": codec}]}), encoding="utf-8")
+            native = subprocess.run(
+                [str(stream_json), str(capture), str(selection)],
+                check=False, capture_output=True, text=True,
+            )
+            if native.returncode != 0:
+                return fail("%s stream_json failed: %s" % (codec, native.stderr or native.stdout))
+            document = json.loads(native.stdout)
+            if document.get("error") or len(document.get("streams", [])) != 1:
+                return fail("%s stream_json: %s" % (codec, document.get("error") or document))
+            quality = document["streams"][0].get("quality") or {}
+            if document["streams"][0].get("codec") != codec:
+                return fail("%s process codec is %r" % (codec, document["streams"][0].get("codec")))
+            if not quality.get("available") or abs(float(quality.get("ie")) - 20.0) > 0.000001:
+                return fail("%s quality is %r, want available GSM Ie 20" % (codec, quality))
+            out = root / "native"
+            processed = subprocess.run(
+                [str(rtp_process), "--select", str(selection), str(capture), "-o", str(out)],
+                check=False, capture_output=True, text=True,
+            )
+            if processed.returncode != 0:
+                return fail("%s rtp_process failed: %s" % (codec, processed.stderr or processed.stdout))
+            written = json.loads((out / "quality.json").read_text(encoding="utf-8"))
+            if not written or written[0].get("quality") != quality:
+                return fail("%s rtp_process quality JSON differs from stream_json" % codec)
+            if wasm_js:
+                wasm = subprocess.run(
+                    ["node", str(ROOT / "tests" / "wasm_process.js"), wasm_js, str(capture), str(selection)],
+                    check=False, capture_output=True, text=True,
+                )
+                if wasm.returncode != 0:
+                    return fail("%s WASM process failed: %s" % (codec, wasm.stderr or wasm.stdout))
+                wasm_doc = json.loads(wasm.stdout)
+                wasm_quality = (wasm_doc.get("streams") or [{}])[0].get("quality")
+                if wasm_quality != quality:
+                    return fail("%s WASM quality score differs from stream_json" % codec)
+    return 0
+
+
 def check_quality_outputs(name, capture, tool, wasm_js):
     """Native rtp_process, stream_json, and WASM agree on the quality score."""
     stream_json = Path(tool).with_name("stream_json")
@@ -3070,6 +3115,9 @@ def check_quality_outputs(name, capture, tool, wasm_js):
                 return fail("pcmu_clean quality should be available with assumed RTT")
             if abs(float(quality.get("r_factor")) - 93.2) > 0.000001:
                 return fail("pcmu_clean R-factor is %r, want 93.2" % quality.get("r_factor"))
+            status = check_gsm_quality_names(capture, keys[0], stream_json, rtp_process, wasm_js)
+            if status:
+                return status
         if name == "rtcp_rtt":
             quality = document["streams"][0]["quality"]
             if quality.get("rtt_source") != "measured":

@@ -542,7 +542,7 @@ Codec values are ITU-T G.113 (09/2024) provisional planning values:
 | PCMU, PCMA | 0 | 4.3 | Table I.4, G.711, 10 ms, no packet-loss concealment. The G.711 path here does not conceal loss. Table I.4 does not list a 20 ms no-concealment row. |
 | G729 | 11 | 19.0 | Table I.4, G.729 Annex A with Annex B. The capture does not say whether VAD was used. |
 | G723 | 15 | 16.1 | Table I.4, G.723.1 with Annex A. |
-| GSM | 20 | none | Table I.1, GSM 06.10. A stream with loss is left unscored because Table I.4 has no Bpl for it. |
+| GSM, GSM-FR | 20 | none | Table I.1, GSM 06.10. A stream with loss is left unscored because Table I.4 has no Bpl for it. |
 
 Opus, G.722, AMR, iLBC, Speex, and other codecs without a narrowband Table I.4 pair are left unscored. G.722 is wideband and is outside this narrowband model.
 
