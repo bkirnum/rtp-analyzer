@@ -73,6 +73,8 @@ add_library(rtp_analyzer STATIC
   mitigation.cpp
   rtcp.cpp
   emodel.cpp
+  stream_stats.cpp
+  audio_decode.cpp
   pcap_file.cpp
 )
 

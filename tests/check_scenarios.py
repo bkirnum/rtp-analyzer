@@ -2432,7 +2432,7 @@ def process_snapshot(stream_json, rtp_process, capture, keys):
             "quality_ppl_percent": quality.get("ppl_percent"),
             "quality_burst_r": quality.get("burst_r"),
         })
-    rows.sort(key=lambda row: row["ssrc"])
+    rows.sort(key=lambda row: (row["ssrc"], row["network_jitter_seconds"], row["packets"]))
     return rows
 
 
@@ -3069,6 +3069,36 @@ def check_gsm_quality_names(capture, key, stream_json, rtp_process, wasm_js):
     return 0
 
 
+def check_leftover_csv_quality(capture, keys, stream_json, rtp_process):
+    """A CSV left in the output directory must not change the native quality score."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        selection = root / "select.json"
+        selection.write_text(json.dumps({"streams": [{"key": key} for key in keys]}), encoding="utf-8")
+        document = json.loads(subprocess.run(
+            [str(stream_json), str(capture), str(selection)],
+            check=True, capture_output=True, text=True,
+        ).stdout)
+        out = root / "native"
+        out.mkdir()
+        ssrc = keys[0].rsplit("|", 1)[-1]
+        (out / "0000_leftover.csv").write_text(
+            "No., SSRC, Network Jitter (s)\n1, %s, 0.090000\n" % ssrc,
+            encoding="utf-8",
+        )
+        processed = subprocess.run(
+            [str(rtp_process), "--select", str(selection), str(capture), "-o", str(out)],
+            check=False, capture_output=True, text=True,
+        )
+        if processed.returncode != 0:
+            return fail("leftover CSV rtp_process failed: %s" % (processed.stderr or processed.stdout))
+        written = {row.get("key"): row.get("quality") for row in json.loads((out / "quality.json").read_text(encoding="utf-8"))}
+        for stream in document.get("streams", []):
+            if written.get(stream.get("key")) != stream.get("quality"):
+                return fail("leftover CSV changed the native quality score for %s" % stream.get("key"))
+    return 0
+
+
 def check_quality_outputs(name, capture, tool, wasm_js):
     """Native rtp_process, stream_json, and WASM agree on the quality score."""
     stream_json = Path(tool).with_name("stream_json")
@@ -3116,6 +3146,15 @@ def check_quality_outputs(name, capture, tool, wasm_js):
             if abs(float(quality.get("r_factor")) - 93.2) > 0.000001:
                 return fail("pcmu_clean R-factor is %r, want 93.2" % quality.get("r_factor"))
             status = check_gsm_quality_names(capture, keys[0], stream_json, rtp_process, wasm_js)
+            if status:
+                return status
+        if name == "pcmu_shared_ssrc":
+            qualities = [stream.get("quality") or {} for stream in document.get("streams", [])]
+            jitters = [float(quality.get("jitter_ms") or 0) for quality in qualities]
+            scores = [float(quality.get("r_factor") or 0) for quality in qualities]
+            if len(qualities) != 2 or jitters[0] == jitters[1]:
+                return fail("pcmu_shared_ssrc streams should keep separate jitter values")
+            status = check_leftover_csv_quality(capture, keys, stream_json, rtp_process)
             if status:
                 return status
         if name == "rtcp_rtt":

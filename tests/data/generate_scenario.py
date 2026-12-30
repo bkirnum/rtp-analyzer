@@ -1689,9 +1689,10 @@ def build(scenario, entry, seed):
         if not isinstance(key_text, str):
             die("scenarios.%s.keys.%s is missing" % (scenario["name"], stream["key"]))
         endpoint = parse_key(key_text, "scenarios.%s.keys.%s" % (scenario["name"], stream["key"]))
-        media_ports = port_pair(entry, stream["media"], "scenarios.%s.ports.%s" % (scenario["name"], stream["media"]))
+        port_group = stream["key"] if stream["key"] in entry["ports"] else stream["media"]
+        media_ports = port_pair(entry, port_group, "scenarios.%s.ports.%s" % (scenario["name"], port_group))
         if media_ports != [endpoint["src_port"], endpoint["dst_port"]]:
-            die("scenarios.%s ports.%s disagree with %s" % (scenario["name"], stream["media"], stream["key"]))
+            die("scenarios.%s ports.%s disagree with %s" % (scenario["name"], port_group, stream["key"]))
         # Detect keys a stream by the 5-tuple, so simulcast is the same ports
         # and payload type with a different SSRC. The same 5-tuple would be
         # one candidate even when the payload types differ.
