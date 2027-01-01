@@ -1,0 +1,27 @@
+{
+  "name": "h264_truncated",
+  "description": "H.264 at a 90 kHz clock with one FU-A packet cut off after the NAL indicator, so the fragmentation header is missing. The other pictures are a normal IDR access unit and single NALs. Addresses come from the scenario entry in the synthetic call manifest.",
+  "seed": 44,
+  "epoch_us": 1700000000000000,
+  "sdp": true,
+  "streams": [
+    {
+      "key": "video",
+      "media": "video",
+      "codec": "H264",
+      "clock_rate": 90000,
+      "payload_type": 102,
+      "fmtp": "packetization-mode=1",
+      "seq_start": 5000,
+      "payload": "h264",
+      "frame_us": 40000,
+      "timestamp_step": 3600,
+      "max_packet_bytes": 300,
+      "frames": [
+        {"kind": "idr", "bytes": 700},
+        {"kind": "truncated", "bytes": 1},
+        {"kind": "single", "bytes": 40}
+      ]
+    }
+  ]
+}

@@ -91,11 +91,11 @@ void CH263Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* d
     if (bitstream.get_bits(1, temp)) V = temp; else return;
     if (bitstream.get_bits(6, temp)) PLEN = temp; else return;
     if (bitstream.get_bits(3, temp)) PEBIT = temp; else return;
-    getBits (payload, bit=0, size=5, &RR); bit+=size;
-    getBits (payload, bit, size=1, &P); bit+=size;
-    getBits (payload, bit, size=1, &V); bit+=size;
-    getBits (payload, bit, size=6, &PLEN); bit+=size;
-    getBits (payload, bit, size=3, &PEBIT); bit+=size;
+    if (!getBits (payload, payload_size, bit=0, size=5, &RR)) return; bit+=size;
+    if (!getBits (payload, payload_size, bit, size=1, &P)) return; bit+=size;
+    if (!getBits (payload, payload_size, bit, size=1, &V)) return; bit+=size;
+    if (!getBits (payload, payload_size, bit, size=6, &PLEN)) return; bit+=size;
+    if (!getBits (payload, payload_size, bit, size=3, &PEBIT)) return; bit+=size;
     H263PayloadOffset += 2;
     // Indicates the 00 00 bytes for start codes have been removed and need to be added back in.
     if (P)
@@ -107,7 +107,7 @@ void CH263Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* d
     {
        unsigned VRC = 0;
        if (bitstream.get_bits(8, temp)) VRC = temp; else return;
-       getBits (payload, bit, size=8, &VRC); bit+=size;
+       if (!getBits (payload, payload_size, bit, size=8, &VRC)) return; bit+=size;
        H263PayloadOffset += 1;
     }
     if (PLEN)
@@ -143,18 +143,18 @@ void CH263Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* d
     if (bitstream.get_bits(8, temp)) temporal_reference = temp; else return;
     if (bitstream.get_bits(1, temp)) PTYPE_bit1 = temp; else return;
     if (bitstream.get_bits(1, temp)) PTYPE_bit2 = temp; else return;
-    getBits (pData, bit, size=8, &temporal_reference); bit+=size;
-    getBits (pData, bit, size=1, &PTYPE_bit1); bit+=size;
-    getBits (pData, bit, size=1, &PTYPE_bit2); bit+=size;
+    if (!getBits (pData, remain, bit, size=8, &temporal_reference)) return; bit+=size;
+    if (!getBits (pData, remain, bit, size=1, &PTYPE_bit1)) return; bit+=size;
+    if (!getBits (pData, remain, bit, size=1, &PTYPE_bit2)) return; bit+=size;
 
     if (bitstream.get_bits(1, temp)) Split_screen_indicator = temp; else return;
     if (bitstream.get_bits(1, temp)) Document_camera_indicator = temp; else return;
     if (bitstream.get_bits(1, temp)) Full_Picture_Freeze_Release = temp; else return;
     if (bitstream.get_bits(3, temp)) uSource_Format = temp; else return;
-    getBits (pData, bit, size=1, &Split_screen_indicator); bit+=size;
-    getBits (pData, bit, size=1, &Document_camera_indicator); bit+=size;
-    getBits (pData, bit, size=1, &Full_Picture_Freeze_Release); bit+=size;
-    getBits (pData, bit, size=3, &uSource_Format); bit+=size;
+    if (!getBits (pData, remain, bit, size=1, &Split_screen_indicator)) return; bit+=size;
+    if (!getBits (pData, remain, bit, size=1, &Document_camera_indicator)) return; bit+=size;
+    if (!getBits (pData, remain, bit, size=1, &Full_Picture_Freeze_Release)) return; bit+=size;
+    if (!getBits (pData, remain, bit, size=3, &uSource_Format)) return; bit+=size;
     Source_Format = (Source_Format_t) (uSource_Format & 0x07);
     if (Source_Format != extended_PTYPE)
     {
@@ -163,11 +163,11 @@ void CH263Obj::get_media(const uint8_t* payload, size_t payload_size, uint8_t* d
        if (bitstream.get_bits(1, temp)) Optional_Syntax_based_Arithmetic_Coding_mode = temp; else return;
        if (bitstream.get_bits(1, temp)) Optional_Advanced_Prediction_mode = temp; else return;
        if (bitstream.get_bits(1, temp)) Optional_PB_frames_mode = temp; else return;
-       getBits (pData, bit, size=1, &Picture_Coding_Type); bit+=size;
-       getBits (pData, bit, size=1, &Optional_Unrestricted_Motion_Vector_mode); bit+=size;
-       getBits (pData, bit, size=1, &Optional_Syntax_based_Arithmetic_Coding_mode); bit+=size;
-       getBits (pData, bit, size=1, &Optional_Advanced_Prediction_mode); bit+=size;
-       getBits (pData, bit, size=1, &Optional_PB_frames_mode); bit+=size;
+       if (!getBits (pData, remain, bit, size=1, &Picture_Coding_Type)) return; bit+=size;
+       if (!getBits (pData, remain, bit, size=1, &Optional_Unrestricted_Motion_Vector_mode)) return; bit+=size;
+       if (!getBits (pData, remain, bit, size=1, &Optional_Syntax_based_Arithmetic_Coding_mode)) return; bit+=size;
+       if (!getBits (pData, remain, bit, size=1, &Optional_Advanced_Prediction_mode)) return; bit+=size;
+       if (!getBits (pData, remain, bit, size=1, &Optional_PB_frames_mode)) return; bit+=size;
     }
     packet_is_part_of_key_frame_=(Picture_Coding_Type==0);
   }

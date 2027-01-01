@@ -805,9 +805,13 @@ def check_h264(name, stream, rows, sdp):
         if not group[-1]["marker"] or any(packet["marker"] for packet in group[:-1]):
             return fail("%s H.264 marker bit is not the last packet of the access unit" % name)
         parsed = [parse_h264(packet["payload"]) for packet in group]
-        if any(item is None for item in parsed):
+        if layer["kind"] != "truncated" and any(item is None for item in parsed):
             return fail("%s H.264 payload is truncated" % name)
-        if layer["kind"] == "single":
+        if layer["kind"] == "truncated":
+            payload = group[0]["payload"] if group else b""
+            if len(group) != 1 or payload != b"\x7c":
+                return fail("%s truncated NAL is not a one-byte FU-A indicator" % name)
+        elif layer["kind"] == "single":
             saw_single = True
             if len(parsed) != 1 or parsed[0]["nal"] != 1:
                 return fail("%s single NAL is not one type-1 packet" % name)

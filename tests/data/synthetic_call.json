@@ -444,6 +444,15 @@
         "audio": [18720, 18722]
       }
     },
+    "h264_truncated": {
+      "path": "h264-truncated.pcap",
+      "keys": {
+        "video": "udp|192.0.2.110:19110|198.51.100.120:19112|0x02640002"
+      },
+      "ports": {
+        "video": [19110, 19112]
+      }
+    },
     "pcmu_shared_ssrc": {
       "path": "pcmu-shared-ssrc.pcap",
       "keys": {
