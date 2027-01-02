@@ -43,6 +43,13 @@ def main():
             )
             if result.returncode != 0:
                 return fail("%s rtp_process failed: %s" % (name, result.stderr or result.stdout))
+            if name == "h264_mtap":
+                media = list(out.glob("*.H264"))
+                if len(media) != 1:
+                    return fail("h264_mtap did not write one H.264 media file")
+                extracted = media[0].read_bytes()
+                if b"\x00\x00\x00\x01\x67\x42\x00" not in extracted or b"\x00\x00\x00\x01\x68\x01\x02" not in extracted:
+                    return fail("h264_mtap did not extract both aggregated NALs")
     print("h264 bounds ok")
     return 0
 

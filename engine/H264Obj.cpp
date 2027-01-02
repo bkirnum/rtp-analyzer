@@ -76,6 +76,7 @@ void CH264VideoObj::get_media(const uint8_t* payload, size_t payload_size, uint8
   int size;
   int i;
   size_t nal_bytes = payload_size;
+  uint8_t mtap_type = 0;
 
   unsigned temp = 0;
   struct {
@@ -284,39 +285,41 @@ void CH264VideoObj::get_media(const uint8_t* payload, size_t payload_size, uint8
     if (bitstream.get_bits(16, temp)) DONB = temp; else return;
     if (!getBits(payload, nal_bytes, bit, size = 16, &temp)) return;
     bit += size; DONB = (uint16_t) temp; temp = 0;
+    // The loop overwrites NAL.TYPE with each aggregated NAL header.
+    mtap_type = NAL.TYPE;
     packet_info_ += " [ ";
     for (i = (bit >> 3), payload += (bit >> 3), nal_bytes -= (bit >> 3); i < (int)payload_size; ) {
        frames_in_packet_++;
        // Read the size of the NAL (Header plus Data)
-       if (bitstream.get_bits(16, temp)) NALUnitSize = temp; else return;
-       if (!getBits(payload, nal_bytes, bit = 0, size = 16, &temp)) return;
+       if (bitstream.get_bits(16, temp)) NALUnitSize = temp; else break;
+       if (!getBits(payload, nal_bytes, bit = 0, size = 16, &temp)) break;
        bit += size; NALUnitSize = (uint16_t) temp; temp = 0;
        // Read the Decoder Order Number Difference
-       if (bitstream.get_bits(16, temp)) DOND = temp; else return;
-       if (!getBits(payload, nal_bytes, bit, size = 8, &temp)) return;
+       if (bitstream.get_bits(16, temp)) DOND = temp; else break;
+       if (!getBits(payload, nal_bytes, bit, size = 8, &temp)) break;
        bit += size; DOND = (uint8_t)temp; temp = 0;
        // Read the Timestamp Offset
-       if (NAL.TYPE == 26) {
-          if (bitstream.get_bits(16, temp)) TS._16 = temp; else return;
-          if (!getBits(payload, nal_bytes, bit, size = 16, &temp)) return;
+       if (mtap_type == 26) {
+          if (bitstream.get_bits(16, temp)) TS._16 = temp; else break;
+          if (!getBits(payload, nal_bytes, bit, size = 16, &temp)) break;
           bit += size; TS._16 = (unsigned)temp; temp = 0;
        } else {
-          if (bitstream.get_bits(24, temp)) TS._24 = temp; else return;
-          if (!getBits(payload, nal_bytes, bit, size = 24, &temp)) return;
+          if (bitstream.get_bits(24, temp)) TS._24 = temp; else break;
+          if (!getBits(payload, nal_bytes, bit, size = 24, &temp)) break;
           bit += size; TS._24 = (unsigned)temp; temp = 0;
        }
        i += (bit >> 3);
        payload += (bit >> 3);
        nal_bytes -= (bit >> 3);
        // Read the NAL Header in case we need the details.
-       if (bitstream.get_bits(1, temp)) NAL.F = temp; else return;
-       if (bitstream.get_bits(2, temp)) NAL.NRI = temp; else return;
-       if (bitstream.get_bits(5, temp)) NAL.TYPE = temp; else return;
-       if (!getBits(payload, nal_bytes, bit = 0, size = 1, &temp)) return;
+       if (bitstream.get_bits(1, temp)) NAL.F = temp; else break;
+       if (bitstream.get_bits(2, temp)) NAL.NRI = temp; else break;
+       if (bitstream.get_bits(5, temp)) NAL.TYPE = temp; else break;
+       if (!getBits(payload, nal_bytes, bit = 0, size = 1, &temp)) break;
        bit += size; NAL.F = (uint8_t)temp; temp = 0;
-       if (!getBits(payload, nal_bytes, bit, size = 2, &temp)) return;
+       if (!getBits(payload, nal_bytes, bit, size = 2, &temp)) break;
        bit += size; NAL.NRI = (uint8_t)temp; temp = 0;
-       if (!getBits(payload, nal_bytes, bit, size = 5, &temp)) return;
+       if (!getBits(payload, nal_bytes, bit, size = 5, &temp)) break;
        bit += size; NAL.TYPE = (uint8_t)temp; temp = 0;
 
        packet_info_ += nal_unit_map[NAL.TYPE];
@@ -327,7 +330,7 @@ void CH264VideoObj::get_media(const uint8_t* payload, size_t payload_size, uint8
           // Bob : What do we do if F-bit is set here?  Skip just this NAL?
           // Bob : Do we need to check this NAL Type to see if it's valis as well?
           ////////////////////////////////////////////////////////////////
-          if (NALUnitSize > nal_bytes) return;
+          if (NALUnitSize > nal_bytes) break;
           decoded_size += AddNALBHeaderStartSequence(data, decoded_size);
           decoded_size += AddNAL(payload, NALUnitSize, data, decoded_size);
           i += NALUnitSize; // Includes the NAL Header and Data byte count.

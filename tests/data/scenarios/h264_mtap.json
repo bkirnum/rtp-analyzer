@@ -1,6 +1,6 @@
 {
   "name": "h264_mtap",
-  "description": "H.264 at a 90 kHz clock. After a normal IDR access unit, one MTAP16 packet and one MTAP24 packet each carry the aggregated NAL 67 42 00. A single NAL follows. Addresses come from the scenario entry in the synthetic call manifest.",
+  "description": "H.264 at a 90 kHz clock. After a normal IDR access unit, one MTAP16 packet and one MTAP24 packet each carry the aggregated NAL 67 42 00. A second MTAP16 packet carries 67 42 00 and 68 01 02. A single NAL follows. Addresses come from the scenario entry in the synthetic call manifest.",
   "seed": 45,
   "epoch_us": 1700000000000000,
   "sdp": true,
@@ -20,6 +20,7 @@
       "frames": [
         {"kind": "idr", "bytes": 700},
         {"kind": "mtap16", "bytes": 3},
+        {"kind": "mtap16_pair", "bytes": 3},
         {"kind": "mtap24", "bytes": 3},
         {"kind": "single", "bytes": 40}
       ]
