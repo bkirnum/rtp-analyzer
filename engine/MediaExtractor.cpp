@@ -215,14 +215,23 @@ void media_extractor::Decrypt(AppStatus *pStatus) {
    return;
 }
 
-void media_extractor::getBits(const uint8_t *bytes, int bit, int count, void* value) {
-  if (count > 32)
-    return; // throw??
-  
+bool media_extractor::getBits(const uint8_t *bytes, size_t length, int bit, int count, void* value) {
+  if (value == nullptr)
+    return false;
+  unsigned word = 0;
+  if (bytes == nullptr || bit < 0 || count <= 0 || count > 32) {
+    *(unsigned*)value = word;
+    return false;
+  }
+  const size_t last = static_cast<size_t>(bit) + static_cast<size_t>(count) - 1;
+  if ((last >> 3) >= length) {
+    *(unsigned*)value = word;
+    return false;
+  }
+
   size_t byte;
   size_t offset;
-  unsigned word = 0;
-  
+
   for (int i = bit; i < (bit + count); i++) {
     word <<= 1;
     byte = (i >> 3);
@@ -230,6 +239,7 @@ void media_extractor::getBits(const uint8_t *bytes, int bit, int count, void* va
     word |= ((bytes[byte] & (1 << offset)) ? 1 : 0);
   }
   *(unsigned*)value = word;
+  return true;
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////

@@ -43,7 +43,7 @@ public:
   //protected: bool operator < (unsigned timestamp) const;
 
 protected:
-  void getBits(const uint8_t *bytes, int bit, int count, void* value);
+  bool getBits(const uint8_t *bytes, size_t length, int bit, int count, void* value);
 
   size_t   frame_size_;
 #if 0

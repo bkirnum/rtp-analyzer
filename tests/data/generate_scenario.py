@@ -386,7 +386,7 @@ def check_layer(layer, label, payload):
     if not isinstance(layer, dict):
         die("%s must be an object" % label)
     if payload == "h264":
-        kinds = ("idr", "single")
+        kinds = ("idr", "single", "truncated", "mtap16", "mtap16_pair", "mtap24")
         allowed = {"kind", "bytes", "gap_us"}
     elif payload == "vp9":
         kinds = ("key", "delta")
@@ -805,6 +805,10 @@ def check_stream(stream, index, sdp):
                     die("%s single NAL has to fit in one packet" % label)
                 if layer["kind"] == "idr" and layer["bytes"] <= max_packet_bytes - 2:
                     die("%s IDR slice has to fragment across FU-A packets" % label)
+                if layer["kind"] == "truncated" and layer["bytes"] != 1:
+                    die("%s truncated NAL must be one byte" % label)
+                if layer["kind"] in ("mtap16", "mtap16_pair", "mtap24") and layer["bytes"] != 3:
+                    die("%s MTAP NAL must be three bytes" % label)
         else:
             if not any(layer["kind"] == "key" for layer in flat) or not any(layer["kind"] == "delta" for layer in flat):
                 die("%s needs a key frame and a delta frame" % label)
@@ -1488,6 +1492,15 @@ def video_payloads(stream, layer, body, picture_id, tl0picidx, layers):
     if kind == "h264":
         if layer["kind"] == "idr":
             return packets.h264_idr_access_unit(body, limit)
+        if layer["kind"] == "truncated":
+            # FU-A indicator with no fragmentation header.
+            return [b"\x7c"]
+        if layer["kind"] == "mtap16":
+            return [packets.h264_mtap(26, b"\x67\x42\x00")]
+        if layer["kind"] == "mtap16_pair":
+            return [packets.h264_mtap(26, (b"\x67\x42\x00", b"\x68\x01\x02"))]
+        if layer["kind"] == "mtap24":
+            return [packets.h264_mtap(27, b"\x67\x42\x00")]
         return [packets.h264_single(body)]
     die("unknown video payload %s" % kind)
 

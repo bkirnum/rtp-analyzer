@@ -805,9 +805,23 @@ def check_h264(name, stream, rows, sdp):
         if not group[-1]["marker"] or any(packet["marker"] for packet in group[:-1]):
             return fail("%s H.264 marker bit is not the last packet of the access unit" % name)
         parsed = [parse_h264(packet["payload"]) for packet in group]
-        if any(item is None for item in parsed):
+        if layer["kind"] not in ("truncated", "mtap16", "mtap16_pair", "mtap24") and any(item is None for item in parsed):
             return fail("%s H.264 payload is truncated" % name)
-        if layer["kind"] == "single":
+        if layer["kind"] == "truncated":
+            payload = group[0]["payload"] if group else b""
+            if len(group) != 1 or payload != b"\x7c":
+                return fail("%s truncated NAL is not a one-byte FU-A indicator" % name)
+        elif layer["kind"] in ("mtap16", "mtap16_pair", "mtap24"):
+            payload = group[0]["payload"] if group else b""
+            if layer["kind"] == "mtap16":
+                want = b"\x1a\x00\x00\x00\x03\x00\x00\x00\x67\x42\x00"
+            elif layer["kind"] == "mtap16_pair":
+                want = b"\x1a\x00\x00\x00\x03\x00\x00\x00\x67\x42\x00\x00\x03\x00\x00\x00\x68\x01\x02"
+            else:
+                want = b"\x1b\x00\x00\x00\x03\x00\x00\x00\x00\x67\x42\x00"
+            if len(group) != 1 or payload != want:
+                return fail("%s %s packet is not the aggregated NAL" % (name, layer["kind"]))
+        elif layer["kind"] == "single":
             saw_single = True
             if len(parsed) != 1 or parsed[0]["nal"] != 1:
                 return fail("%s single NAL is not one type-1 packet" % name)
