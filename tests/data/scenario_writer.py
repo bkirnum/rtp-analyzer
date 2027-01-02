@@ -666,6 +666,21 @@ def h264_stap_a(nals):
     return bytes(out)
 
 
+def h264_mtap(nal_type, nal):
+    """RFC 6184 MTAP16 (26) or MTAP24 (27) with one aggregated NAL.
+
+    DONB, DOND, and the timestamp offset are zero. The NAL size is the
+    16-bit length of the NAL bytes that follow.
+    """
+    nal = bytes(nal)
+    if nal_type not in (26, 27):
+        raise ValueError("MTAP NAL type must be 26 or 27")
+    if len(nal) < 1 or len(nal) > 65535:
+        raise ValueError("MTAP NAL size is out of range")
+    offset = b"\x00\x00" if nal_type == 26 else b"\x00\x00\x00"
+    return bytes((nal_type,)) + b"\x00\x00" + struct.pack(">H", len(nal)) + b"\x00" + offset + nal
+
+
 def h264_single(body):
     """One non-IDR slice, NAL type 1, NRI 2."""
     body = bytes(body)

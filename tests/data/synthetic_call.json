@@ -444,6 +444,15 @@
         "audio": [18720, 18722]
       }
     },
+    "h264_mtap": {
+      "path": "h264-mtap.pcap",
+      "keys": {
+        "video": "udp|192.0.2.111:19120|198.51.100.121:19122|0x02640003"
+      },
+      "ports": {
+        "video": [19120, 19122]
+      }
+    },
     "h264_truncated": {
       "path": "h264-truncated.pcap",
       "keys": {

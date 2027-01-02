@@ -329,7 +329,6 @@ void CH264VideoObj::get_media(const uint8_t* payload, size_t payload_size, uint8
           ////////////////////////////////////////////////////////////////
           if (NALUnitSize > nal_bytes) return;
           decoded_size += AddNALBHeaderStartSequence(data, decoded_size);
-          payload += i;
           decoded_size += AddNAL(payload, NALUnitSize, data, decoded_size);
           i += NALUnitSize; // Includes the NAL Header and Data byte count.
           payload += NALUnitSize;

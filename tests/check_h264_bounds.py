@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "tests" / "data" / "synthetic_call.json"
-SCENARIOS = ("h264_nal", "h264_truncated")
+SCENARIOS = ("h264_nal", "h264_truncated", "h264_mtap")
 
 
 def fail(message):
